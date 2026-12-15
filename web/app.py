@@ -72,7 +72,7 @@ class InvitePayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.0.0")
+    app = FastAPI(title="TrueLine Analytics", version="2.1.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -587,18 +587,31 @@ def create_app() -> FastAPI:
 
     @app.post("/api/truth/backtest/sstats")
     async def api_run_sstats_backtest(
-        year: int = Query(2025, ge=2020, le=2026),
-        league_id: int = Query(0, ge=0),
-        min_ev: float = Query(4.0, ge=0.0, le=25.0),
+        year: int = Query(2024, ge=2020, le=2026),
+        league_scope: str = Query("TOP5"),  # TOP5 | TOP10 | ALL | numeric league_id
+        min_ev: float = Query(3.5, ge=0.0, le=25.0),
+        max_ev: float = Query(15.0, ge=5.0, le=50.0),
         min_matches: int = Query(5, ge=2, le=15),
-        max_records: int = Query(1000, ge=100, le=3000),
+        max_records: int = Query(2000, ge=100, le=3000),
         _: dict = Depends(require_user),
     ):
+        scope = (league_scope or "TOP5").strip().upper()
+        league_ids: list[int] | None = None
+        league_id: int | None = None
+
+        if scope == "TOP5":
+            league_ids = [39, 140, 135, 78, 61]
+        elif scope == "TOP10":
+            league_ids = [39, 140, 135, 78, 61, 235, 88, 94, 40, 2]
+        elif scope.isdigit() and int(scope) > 0:
+            league_id = int(scope)
+
         async with aiohttp.ClientSession() as http:
             client = SStatsClient(http)
             raw_rows = await client.fetch_historical_season(
                 year=year,
-                league_id=league_id if league_id > 0 else None,
+                league_id=league_id,
+                league_ids=league_ids,
                 max_records=max_records,
             )
 
@@ -606,14 +619,15 @@ def create_app() -> FastAPI:
         if not hist_matches:
             raise HTTPException(
                 status_code=404,
-                detail=f"SStats.net не вернул завершённых матчей с кэфами за {year} (league_id={league_id})",
+                detail=f"SStats.net не вернул завершённых матчей с кэфами за {year} (scope={scope})",
             )
 
-        label = f"SSTATS_{year}_L{league_id if league_id > 0 else 'ALL'}"
+        label = f"SSTATS_{year}_{scope}"
         return run_walk_forward_backtest(
             hist_matches,
             min_matches_per_team=min_matches,
             min_ev_pct=min_ev,
+            max_ev_pct=max_ev,
             source_label=label,
         )
 
@@ -658,7 +672,7 @@ def create_app() -> FastAPI:
         async with aiohttp.ClientSession() as http:
             pipe = AnalyticsPipeline(http)
             r1 = await pipe.sync_upcoming_matches(db)
-            r2 = await pipe.sync_odds_and_generate_predictions(db)
+            r2 = await pipe.sync_odds_and_generate_predictions(db, max_ext_odds_calls=5)
             r3 = await pipe.settle_finished_matches(db)
         return {"matches": r1, "odds": r2, "settlement": r3}
 

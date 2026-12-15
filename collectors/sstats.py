@@ -42,6 +42,8 @@ QUERY_FIELDS = [
     "GlickoRatingAway",
     "GlickoXgHome",
     "GlickoXgAway",
+    "GlickoWinProbHome",
+    "GlickoWinProbAway",
 ]
 
 
@@ -279,14 +281,19 @@ class SStatsClient:
         self,
         year: int,
         league_id: int | None = None,
-        max_records: int = 1000,
+        league_ids: list[int] | None = None,
+        max_records: int = 1500,
     ) -> list[dict]:
         """
         Загружает завершённые матчи реального сезона из SStats.net с коэффициентами 1X2,
         Glicko-2 и xG для Walk-Forward бэктеста (Zero-Leakage).
+        Поддерживает одну лигу (league_id) или пакет лиг (league_ids, например Топ-5 Европы).
         """
         cond = f"Year = {int(year)} AND ScoreHomeFT >= 0 AND Winner1 > 1.01 AND WinnerX > 1.01 AND Winner2 > 1.01"
-        if league_id is not None and int(league_id) > 0:
+        if league_ids:
+            ids_str = ", ".join(str(int(x)) for x in league_ids)
+            cond += f" AND LeagueId IN ({ids_str})"
+        elif league_id is not None and int(league_id) > 0:
             cond += f" AND LeagueId = {int(league_id)}"
 
         all_rows: list[dict] = []
@@ -390,5 +397,7 @@ def parse_sstats_game(raw: dict) -> dict | None:
         "away_glicko": _to_float(_ci_get(raw, "GlickoRatingAway", "glickoRatingAway")),
         "home_xg_avg": _to_float(_ci_get(raw, "GlickoXgHome", "ExpectedGoalsHome", "glickoXgHome")),
         "away_xg_avg": _to_float(_ci_get(raw, "GlickoXgAway", "ExpectedGoalsAway", "glickoXgAway")),
+        "glicko_win_prob_home": _to_float(_ci_get(raw, "GlickoWinProbHome", "glickoWinProbHome")),
+        "glicko_win_prob_away": _to_float(_ci_get(raw, "GlickoWinProbAway", "glickoWinProbAway")),
         "inline_odds": inline_odds,
     }

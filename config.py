@@ -33,7 +33,9 @@ class Settings(BaseSettings):
     settle_interval_sec: int = 900
 
     # Math engine & risk thresholds
-    min_ev_pct: float = 4.0
+    min_ev_pct: float = 3.5
+    max_ev_pct: float = 15.0
+    max_bookie_margin_pct: float = 10.5
     min_odds: float = 1.35
     max_odds: float = 5.50
     steam_drop_threshold_pct: float = 6.0

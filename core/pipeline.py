@@ -72,6 +72,8 @@ class AnalyticsPipeline:
             glicko_a = parsed.pop("away_glicko", None)
             xg_h = parsed.pop("home_xg_avg", None)
             xg_a = parsed.pop("away_xg_avg", None)
+            g_wp_h = parsed.pop("glicko_win_prob_home", None)
+            g_wp_a = parsed.pop("glicko_win_prob_away", None)
 
             res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
             match = res.scalar_one_or_none()
@@ -122,7 +124,7 @@ class AnalyticsPipeline:
                     match.away_xga_avg = as_.ga_away if as_.ga_away is not None else as_.ga_all
 
             # Дообогащение Glicko-2, если не пришло в /Games/query (лимит 20 за прогон)
-            if match.status == "SCHEDULED" and match.home_glicko is None and synced < 20:
+            if match.status == "SCHEDULED" and match.home_glicko is None and synced < 5:
                 glicko = await self.sstats.get_game_glicko(match.external_id)
                 if isinstance(glicko, dict):
                     match.home_glicko = _safe_float(glicko.get("homeRating") or glicko.get("homeGlicko"))
@@ -144,8 +146,15 @@ class AnalyticsPipeline:
                 away_xga=match.away_xga_avg,
                 home_glicko=match.home_glicko,
                 away_glicko=match.away_glicko,
+                home_sample_size=max(3, match.home_matches_played or 6),
+                away_sample_size=max(3, match.away_matches_played or 6),
             )
-            probs = compute_match_probabilities(lam_h, lam_a)
+            probs = compute_match_probabilities(
+                lam_h,
+                lam_a,
+                glicko_win_prob_home=g_wp_h,
+                glicko_win_prob_away=g_wp_a,
+            )
 
             split_payload = {
                 "home": {
@@ -191,6 +200,8 @@ class AnalyticsPipeline:
                     "p_btts_yes": probs.p_btts_yes,
                     "top_scores": probs.top_scores,
                     "odds": merged_odds,
+                    "glicko_win_prob_home": g_wp_h,
+                    "glicko_win_prob_away": g_wp_a,
                     "splits": split_payload,
                 },
                 ensure_ascii=False,
@@ -208,9 +219,9 @@ class AnalyticsPipeline:
             "skipped_by_league": skipped_by_league,
         }
 
-    async def sync_odds_and_generate_predictions(self, db: AsyncSession) -> dict:
+    async def sync_odds_and_generate_predictions(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
         now = datetime.now(timezone.utc)
-        horizon = now + timedelta(hours=36)
+        horizon = now + timedelta(hours=48)
 
         res = await db.execute(
             select(Match)
@@ -220,19 +231,23 @@ class AnalyticsPipeline:
                 Match.kickoff_at <= horizon,
             )
             .order_by(Match.kickoff_at.asc())
-            .limit(60)
+            .limit(120)
         )
         matches = res.scalars().all()
         snapshots_saved = 0
         predictions_created = 0
+        ext_calls_done = 0
 
         for m in matches:
             existing_model = json.loads(m.model_json or "{}")
             odds_map = dict(existing_model.get("odds") or {})
 
-            ext_odds = await self.sstats.get_game_odds(m.external_id)
-            for mk, sels in ext_odds.items():
-                odds_map[mk] = sels
+            # Запрашиваем доп. рынки (/Odds/{id}) только ограниченным батчем, чтобы синхронизация шла за 5–15 сек без таймаута
+            if ext_calls_done < max_ext_odds_calls and (len(odds_map) < 2 or (m.kickoff_at - now).total_seconds() <= 900):
+                ext_odds = await self.sstats.get_game_odds(m.external_id)
+                ext_calls_done += 1
+                for mk, sels in ext_odds.items():
+                    odds_map[mk] = sels
 
             if not odds_map:
                 continue
@@ -261,8 +276,15 @@ class AnalyticsPipeline:
                 away_xga=m.away_xga_avg,
                 home_glicko=m.home_glicko,
                 away_glicko=m.away_glicko,
+                home_sample_size=max(3, m.home_matches_played or 6),
+                away_sample_size=max(3, m.away_matches_played or 6),
             )
-            probs = compute_match_probabilities(lam_h, lam_a)
+            probs = compute_match_probabilities(
+                lam_h,
+                lam_a,
+                glicko_win_prob_home=existing_model.get("glicko_win_prob_home"),
+                glicko_win_prob_away=existing_model.get("glicko_win_prob_away"),
+            )
             opps = find_value_opportunities(probs, odds_map)
             existing_model.update({
                 "lambda_home": probs.lambda_home,

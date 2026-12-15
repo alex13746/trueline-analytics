@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Analytics v2 — Терминал</title>
+  <title>TrueLine Analytics v2.1 — Терминал</title>
   <style>
     :root { --bg:#0a0e16; --panel:#111826; --card:#151e30; --border:#24324c; --text:#e8eef8; --muted:#8fa3c0; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing:border-box; }
@@ -63,7 +63,7 @@
 <body>
   <header>
     <div class="brand">
-      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2</span></span>
+      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2.1</span></span>
       <span id="hdr-mode" class="badge info">...</span>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -195,15 +195,16 @@
         <div class="filters">
           <label class="f">Сезон (год)
             <select id="bt-year">
-              <option value="2025" selected>2025</option>
-              <option value="2024">2024</option>
+              <option value="2024" selected>2024 (полный сезон)</option>
+              <option value="2025">2025</option>
               <option value="2026">2026</option>
               <option value="2023">2023</option>
             </select>
           </label>
-          <label class="f">Лига (SStats ID)
+          <label class="f">Лиги (SStats)
             <select id="bt-league">
-              <option value="0" selected>Все лиги (до 1000 матчей)</option>
+              <option value="TOP5" selected>Топ-5 Европы (до 2000 матчей)</option>
+              <option value="TOP10">Топ-10 лиг (до 2000 матчей)</option>
               <option value="39">Premier League (39)</option>
               <option value="140">La Liga (140)</option>
               <option value="135">Serie A (135)</option>
@@ -212,10 +213,14 @@
               <option value="235">РПЛ / Russia PL (235)</option>
               <option value="88">Eredivisie (88)</option>
               <option value="40">Championship (40)</option>
+              <option value="ALL">Все лиги подряд</option>
             </select>
           </label>
           <label class="f">Мин. EV%
-            <input id="bt-ev" type="number" step="0.5" value="4.0" style="width:85px;" />
+            <input id="bt-ev" type="number" step="0.5" value="3.5" style="width:80px;" />
+          </label>
+          <label class="f">Макс. EV% (шум)
+            <input id="bt-max-ev" type="number" step="1.0" value="15.0" style="width:85px;" />
           </label>
           <label class="f">Прогрев (туров)
             <input id="bt-min-m" type="number" value="5" min="2" max="15" style="width:85px;" />
@@ -625,13 +630,14 @@
 
     async function runSstatsBacktest(btn){
       const year = document.getElementById('bt-year').value;
-      const lid = document.getElementById('bt-league').value;
-      const ev = document.getElementById('bt-ev').value || 4.0;
+      const scope = document.getElementById('bt-league').value;
+      const ev = document.getElementById('bt-ev').value || 3.5;
+      const maxEv = document.getElementById('bt-max-ev').value || 15.0;
       const minM = document.getElementById('bt-min-m').value || 5;
       btn.disabled = true; btn.textContent = 'Загрузка сезона из SStats...';
       try {
-        const res = await api(`/api/truth/backtest/sstats?year=${year}&league_id=${lid}&min_ev=${ev}&min_matches=${minM}`, {method:'POST'});
-        if(res) renderBacktestOutput(res, `SStats Реальный сезон ${year}`);
+        const res = await api(`/api/truth/backtest/sstats?year=${year}&league_scope=${scope}&min_ev=${ev}&max_ev=${maxEv}&min_matches=${minM}`, {method:'POST'});
+        if(res) renderBacktestOutput(res, `SStats ${year} (${scope})`);
       } finally {
         btn.disabled = false; btn.textContent = 'Запустить реальный SStats бэктест';
       }

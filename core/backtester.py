@@ -36,6 +36,8 @@ def convert_sstats_rows_to_backtest(raw_rows: list[dict]) -> list[dict]:
             "away_xg": p.get("away_xg_avg"),
             "pre_glicko_home": p.get("home_glicko"),
             "pre_glicko_away": p.get("away_glicko"),
+            "glicko_win_prob_home": p.get("glicko_win_prob_home"),
+            "glicko_win_prob_away": p.get("glicko_win_prob_away"),
             "odds": odds,
         })
     return converted
@@ -44,12 +46,14 @@ def convert_sstats_rows_to_backtest(raw_rows: list[dict]) -> list[dict]:
 def run_walk_forward_backtest(
     historical_matches: list[dict],
     min_matches_per_team: int = 5,
-    min_ev_pct: float = 4.0,
+    min_ev_pct: float = 3.5,
+    max_ev_pct: float = 15.0,
     source_label: str = "WALK_FORWARD_BACKTEST",
 ) -> dict:
     """
-    Строгий хронологический Walk-Forward прогон БЕЗ заглядывания в будущее (Zero-Leakage).
-    Считает общий научный отчёт + разбивку по лигам (by_league), чтобы сразу отсеять слабые лиги.
+    Строгий хронологический Walk-Forward прогон БЕЗ заглядывания в будущее (Zero-Leakage):
+    - Динамические средние голы считаются ОТДЕЛЬНО для каждой лиги только по уже сыгранным турам.
+    - Байесовское сжатие по размеру выборки + ансамбль Dixon-Coles & Glicko-2 + потолок max_ev_pct.
     """
     ordered = sorted(historical_matches, key=lambda m: str(m.get("kickoff_at", "")))
 
@@ -58,6 +62,8 @@ def run_walk_forward_backtest(
     team_home_ga: dict[str, list[float]] = defaultdict(list)
     team_away_gf: dict[str, list[float]] = defaultdict(list)
     team_away_ga: dict[str, list[float]] = defaultdict(list)
+    league_home_goals: dict[str, list[float]] = defaultdict(list)
+    league_away_goals: dict[str, list[float]] = defaultdict(list)
     elo: dict[str, float] = defaultdict(lambda: 1500.0)
 
     simulated_records: list[dict] = []
@@ -77,28 +83,24 @@ def run_walk_forward_backtest(
         # 1. ПРОГНОЗ (видим ТОЛЬКО прошлые туры!)
         if h_played >= min_matches_per_team and a_played >= min_matches_per_team and m.get("odds"):
             matches_evaluated += 1
-            h_xg_avg = (
-                sum(team_home_gf[h][-8:]) / len(team_home_gf[h][-8:])
-                if team_home_gf[h]
-                else sum(team_away_gf[h][-8:]) / len(team_away_gf[h][-8:])
-            )
-            h_xga_avg = (
-                sum(team_home_ga[h][-8:]) / len(team_home_ga[h][-8:])
-                if team_home_ga[h]
-                else sum(team_away_ga[h][-8:]) / len(team_away_ga[h][-8:])
-            )
-            a_xg_avg = (
-                sum(team_away_gf[a][-8:]) / len(team_away_gf[a][-8:])
-                if team_away_gf[a]
-                else sum(team_home_gf[a][-8:]) / len(team_home_gf[a][-8:])
-            )
-            a_xga_avg = (
-                sum(team_away_ga[a][-8:]) / len(team_away_ga[a][-8:])
-                if team_away_ga[a]
-                else sum(team_home_ga[a][-8:]) / len(team_home_ga[a][-8:])
-            )
 
-            # Используем предматчевый Glicko-2 (если есть в реальных данных) или наш накопительный Elo
+            # Динамическое среднее голов ИМЕННО этой лиги (с байесовским сглаживанием на первых 20 играх)
+            lg_h_list = league_home_goals[league_lbl]
+            lg_a_list = league_away_goals[league_lbl]
+            lg_n = len(lg_h_list)
+            lg_avg_h = (sum(lg_h_list) + 15.0 * 1.45) / (lg_n + 15.0)
+            lg_avg_a = (sum(lg_a_list) + 15.0 * 1.15) / (lg_n + 15.0)
+
+            h_recent_gf = (team_home_gf[h] + team_away_gf[h])[-10:]
+            h_recent_ga = (team_home_ga[h] + team_away_ga[h])[-10:]
+            a_recent_gf = (team_away_gf[a] + team_home_gf[a])[-10:]
+            a_recent_ga = (team_away_ga[a] + team_home_ga[a])[-10:]
+
+            h_xg_avg = sum(h_recent_gf) / len(h_recent_gf) if h_recent_gf else lg_avg_h
+            h_xga_avg = sum(h_recent_ga) / len(h_recent_ga) if h_recent_ga else lg_avg_a
+            a_xg_avg = sum(a_recent_gf) / len(a_recent_gf) if a_recent_gf else lg_avg_a
+            a_xga_avg = sum(a_recent_ga) / len(a_recent_ga) if a_recent_ga else lg_avg_h
+
             g_h = float(m["pre_glicko_home"]) if m.get("pre_glicko_home") is not None else elo[h]
             g_a = float(m["pre_glicko_away"]) if m.get("pre_glicko_away") is not None else elo[a]
 
@@ -109,9 +111,20 @@ def run_walk_forward_backtest(
                 away_xga=a_xga_avg,
                 home_glicko=g_h,
                 away_glicko=g_a,
+                league_avg_home_goals=lg_avg_h,
+                league_avg_away_goals=lg_avg_a,
+                home_sample_size=h_played,
+                away_sample_size=a_played,
             )
-            probs = compute_match_probabilities(lam_h, lam_a)
-            opps = find_value_opportunities(probs, m["odds"], min_ev_pct=min_ev_pct)
+            probs = compute_match_probabilities(
+                lam_h,
+                lam_a,
+                glicko_win_prob_home=m.get("glicko_win_prob_home"),
+                glicko_win_prob_away=m.get("glicko_win_prob_away"),
+            )
+            opps = find_value_opportunities(
+                probs, m["odds"], min_ev_pct=min_ev_pct, max_ev_pct=max_ev_pct
+            )
 
             if opps:
                 best = opps[0]
@@ -144,10 +157,12 @@ def run_walk_forward_backtest(
         team_home_ga[h].append(obs_a)
         team_away_gf[a].append(obs_a)
         team_away_ga[a].append(obs_h)
+        league_home_goals[league_lbl].append(float(hg))
+        league_away_goals[league_lbl].append(float(ag))
 
         exp_h = 1.0 / (1.0 + 10.0 ** ((elo[a] - (elo[h] + 55.0)) / 400.0))
         res_h = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
-        k_factor = 24.0
+        k_factor = 22.0
         elo[h] += k_factor * (res_h - exp_h)
         elo[a] -= k_factor * (res_h - exp_h)
 
@@ -168,7 +183,7 @@ def run_walk_forward_backtest(
             "p_value": lr.p_value,
             "recommendation": (
                 "KEEP"
-                if (lr.flat_yield_pct > 0 and (lr.brier_skill_score or -1) >= -0.02)
+                if (lr.flat_yield_pct > 0 and (lr.brier_skill_score or -1) >= -0.02 and lr.settled_count >= 25)
                 else ("WATCH" if lr.settled_count < 30 else "DROP")
             ),
         })
@@ -212,7 +227,7 @@ def generate_synthetic_season(num_teams: int = 18, seed: int = 42) -> list[dict]
         hg = sample_poisson(lam_h)
         ag = sample_poisson(lam_a)
 
-        true_probs = compute_match_probabilities(lam_h, lam_a)
+        true_probs = compute_match_probabilities(lam_h, lam_a, calibration_temp=1.0)
         margin = 1.05
         noise_h = rng.uniform(0.92, 1.08)
         noise_d = rng.uniform(0.94, 1.06)

@@ -32,7 +32,7 @@ def test_math_engine() -> None:
 
     opps = find_value_opportunities(
         probs,
-        {"1X2": {"HOME": 2.30, "DRAW": 3.50, "AWAY": 3.40}},
+        {"1X2": {"HOME": 2.02, "DRAW": 3.50, "AWAY": 4.10}},
         min_ev_pct=4.0,
     )
     assert len(opps) >= 1 and opps[0].selection == "HOME" and opps[0].ev_pct >= 4.0
@@ -172,7 +172,31 @@ def test_sstats_backtest_converter_and_by_league() -> None:
     assert isinstance(res["by_league"], list)
 
 
+
+
+def test_v21_calibration_and_noise_cap() -> None:
+    lam_h, lam_a = estimate_expected_goals(
+        home_xg=2.1, home_xga=0.8, away_xg=1.0, away_xga=1.6,
+        home_glicko=1720, away_glicko=1480,
+        league_avg_home_goals=1.35, league_avg_away_goals=1.05,
+        home_sample_size=6, away_sample_size=6,
+    )
+    probs = compute_match_probabilities(
+        lam_h, lam_a, glicko_win_prob_home=0.62, glicko_win_prob_away=0.16
+    )
+    assert abs((probs.p_home + probs.p_draw + probs.p_away) - 1.0) < 1e-4
+    # Фейковый «супервалуй» (+40% EV) должен быть отфильтрован потолком max_ev_pct=15.0
+    fake_opps = find_value_opportunities(
+        probs,
+        {"1X2": {"HOME": 2.90, "DRAW": 3.50, "AWAY": 2.80}},
+        min_ev_pct=3.5,
+        max_ev_pct=15.0,
+    )
+    assert all(3.5 <= o.ev_pct <= 15.0 for o in fake_opps)
+
+
 if __name__ == "__main__":
+    test_v21_calibration_and_noise_cap()
     test_form_engine_splits_and_streaks()
     test_sstats_backtest_converter_and_by_league()
     test_sstats_query_parser()
