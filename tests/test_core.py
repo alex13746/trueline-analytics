@@ -121,7 +121,60 @@ def test_sstats_query_parser() -> None:
     assert parsed["inline_odds"]["1X2"]["HOME"] == 2.25
 
 
+
+
+def test_form_engine_splits_and_streaks() -> None:
+    from core.form_engine import build_team_split_stats
+    games = [
+        {"kickoff_at": "2026-10-01T18:00:00Z", "home_team": "Arsenal", "away_team": "Everton", "home_goals": 2, "away_goals": 1},
+        {"kickoff_at": "2026-10-08T18:00:00Z", "home_team": "Arsenal", "away_team": "Wolves", "home_goals": 3, "away_goals": 1},
+        {"kickoff_at": "2026-10-15T18:00:00Z", "home_team": "Chelsea", "away_team": "Arsenal", "home_goals": 1, "away_goals": 2},
+    ]
+    splits = build_team_split_stats(games)
+    ars = splits["arsenal"]
+    assert ars.matches_all == 3 and ars.matches_home == 2 and ars.matches_away == 1
+    assert ars.ppg_all == 3.0 and ars.ppg_home == 3.0 and ars.ppg_away == 3.0
+    assert ars.btts_pct_all == 100.0 and ars.over25_pct_all == 100.0
+    assert ars.form_last5 == ["W", "W", "W"]
+    assert any("побед подряд" in s for s in ars.streaks)
+    assert any("ОЗ" in s for s in ars.streaks)
+
+
+def test_sstats_backtest_converter_and_by_league() -> None:
+    from core.backtester import convert_sstats_rows_to_backtest
+    raw_rows = [
+        {
+            "Id": i,
+            "Date": f"2025-09-{(i % 25) + 1:02d}T16:00:00Z",
+            "LeagueId": 39,
+            "LeagueName": "Premier League",
+            "CountryName": "England",
+            "Year": 2025,
+            "Status": 8,
+            "HomeTeamId": 1,
+            "HomeTeamName": "TeamA" if i % 2 == 0 else "TeamB",
+            "AwayTeamId": 2,
+            "AwayTeamName": "TeamB" if i % 2 == 0 else "TeamA",
+            "ScoreHomeFT": 2,
+            "ScoreAwayFT": 1,
+            "Winner1": 2.15,
+            "WinnerX": 3.40,
+            "Winner2": 3.30,
+            "GlickoRatingHome": 1650.0,
+            "GlickoRatingAway": 1520.0,
+        }
+        for i in range(1, 16)
+    ]
+    conv = convert_sstats_rows_to_backtest(raw_rows)
+    assert len(conv) == 15
+    res = run_walk_forward_backtest(conv, min_matches_per_team=3, min_ev_pct=1.0, source_label="SSTATS_TEST")
+    assert res["matches_evaluated"] > 0
+    assert isinstance(res["by_league"], list)
+
+
 if __name__ == "__main__":
+    test_form_engine_splits_and_streaks()
+    test_sstats_backtest_converter_and_by_league()
     test_sstats_query_parser()
     test_math_engine()
     test_truth_hash_chain_and_tamper_detection()

@@ -263,6 +263,51 @@ class SStatsClient:
         return result
 
 
+
+    async def fetch_recent_finished_games(self, days_back: int = 120, limit: int = 1000) -> list[dict]:
+        """Загружает последние завершённые матчи одним запросом для расчёта формы и сплитов Дома/Гости."""
+        now = datetime.now(timezone.utc)
+        from_dt = (now - timedelta(days=days_back)).strftime("%Y-%m-%d %H:%M:%S")
+        to_dt = now.strftime("%Y-%m-%d %H:%M:%S")
+        return await self.query_games(
+            condition=f"Date >= '{from_dt}' AND Date <= '{to_dt}' AND ScoreHomeFT >= 0",
+            order="Date DESC",
+            limit=limit,
+        )
+
+    async def fetch_historical_season(
+        self,
+        year: int,
+        league_id: int | None = None,
+        max_records: int = 1000,
+    ) -> list[dict]:
+        """
+        Загружает завершённые матчи реального сезона из SStats.net с коэффициентами 1X2,
+        Glicko-2 и xG для Walk-Forward бэктеста (Zero-Leakage).
+        """
+        cond = f"Year = {int(year)} AND ScoreHomeFT >= 0 AND Winner1 > 1.01 AND WinnerX > 1.01 AND Winner2 > 1.01"
+        if league_id is not None and int(league_id) > 0:
+            cond += f" AND LeagueId = {int(league_id)}"
+
+        all_rows: list[dict] = []
+        offset = 0
+        page_size = min(1000, max_records)
+        while len(all_rows) < max_records:
+            chunk = await self.query_games(
+                condition=cond,
+                order="Date ASC",
+                limit=page_size,
+                offset=offset,
+            )
+            if not chunk:
+                break
+            all_rows.extend(chunk)
+            if len(chunk) < page_size:
+                break
+            offset += len(chunk)
+        return all_rows[:max_records]
+
+
 def _to_float(val) -> float | None:
     try:
         f = float(val) if val is not None else None

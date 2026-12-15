@@ -1,3 +1,4 @@
+from collections import defaultdict
 import csv
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.sstats import SStatsClient
 from config import settings
+from core.ai_scout import AIScout
 from core.auth import (
     COOKIE_NAME,
     create_invite,
@@ -23,8 +25,17 @@ from core.auth import (
     set_access_mode,
     verify_password,
 )
-from core.backtester import generate_synthetic_season, run_walk_forward_backtest
-from core.math_engine import compute_match_probabilities, estimate_expected_goals, find_value_opportunities
+from core.backtester import (
+    convert_sstats_rows_to_backtest,
+    generate_synthetic_season,
+    run_walk_forward_backtest,
+)
+from core.math_engine import (
+    compute_match_probabilities,
+    estimate_expected_goals,
+    find_value_opportunities,
+    remove_vig,
+)
 from core.pipeline import AnalyticsPipeline
 from core.truth_engine import evaluate_portfolio_truth, verify_hash_chain
 from db.models import InviteCode, Match, OddsSnapshot, ShadowPrediction, User
@@ -61,7 +72,7 @@ class InvitePayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="1.0.0")
+    app = FastAPI(title="TrueLine Analytics", version="2.0.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -138,14 +149,21 @@ def create_app() -> FastAPI:
 
     @app.get("/api/me")
     async def api_me(user: dict = Depends(require_user), db: AsyncSession = Depends(get_db)):
-        return {"user": user, "access_mode": await get_access_mode(db)}
+        scout = AIScout()
+        tokens_used = await scout.get_today_tokens_used(db)
+        return {
+            "user": user,
+            "access_mode": await get_access_mode(db),
+            "llm_tokens_today": tokens_used,
+            "llm_tokens_limit": settings.llm_max_tokens_day,
+        }
 
-    # ---------------- Screener & Match List Export (BIKBOT + FootyStats + 4SCORE) ----------------
+    # ---------------- Screener (BIKBOT + FootyStats + 4SCORE) ----------------
     @app.get("/api/screener")
     async def api_screener(
         hours: int = Query(48, ge=1, le=168),
         split_mode: str = Query("home_away"),  # home_away | all
-        preset: str = Query("all"),  # all | value | high_btts | high_over25 | home_edge
+        preset: str = Query("all"),  # all | value | high_btts | high_over25 | home_edge | ppg_edge | streaks
         min_ev: float = Query(0.0),
         league: str = Query(""),
         _: dict = Depends(require_user),
@@ -165,24 +183,40 @@ def create_app() -> FastAPI:
         for m in matches:
             model_data = json.loads(m.model_json or "{}")
             odds_map = model_data.get("odds") or {}
+            splits = model_data.get("splits") or {}
+            h_sp = splits.get("home") or {}
+            a_sp = splits.get("away") or {}
+
             lam_h = model_data.get("lambda_home")
             lam_a = model_data.get("lambda_away")
             if lam_h is None or lam_a is None:
                 lam_h, lam_a = estimate_expected_goals(
                     m.home_xg_avg, m.home_xga_avg, m.away_xg_avg, m.away_xga_avg, m.home_glicko, m.away_glicko
                 )
-                probs = compute_match_probabilities(lam_h, lam_a)
-            else:
-                probs = compute_match_probabilities(lam_h, lam_a)
+            probs = compute_match_probabilities(lam_h, lam_a)
 
             opps = find_value_opportunities(probs, odds_map, min_ev_pct=-5.0) if odds_map else []
             best_opp = opps[0] if opps else None
             best_ev = best_opp.ev_pct if best_opp else 0.0
 
-            h_ppg = m.home_ppg_home if split_mode == "home_away" else m.home_ppg_all
-            a_ppg = m.away_ppg_away if split_mode == "home_away" else m.away_ppg_all
+            if split_mode == "home_away":
+                h_ppg = m.home_ppg_home if m.home_ppg_home is not None else m.home_ppg_all
+                a_ppg = m.away_ppg_away if m.away_ppg_away is not None else m.away_ppg_all
+                h_form = h_sp.get("form_home5") or h_sp.get("form5") or []
+                a_form = a_sp.get("form_away5") or a_sp.get("form5") or []
+            else:
+                h_ppg = m.home_ppg_all
+                a_ppg = m.away_ppg_all
+                h_form = h_sp.get("form5") or []
+                a_form = a_sp.get("form5") or []
 
-            # Применение пресетов
+            streaks = []
+            for st in (h_sp.get("streaks") or [])[:2]:
+                streaks.append(f"Д: {st}")
+            for st in (a_sp.get("streaks") or [])[:2]:
+                streaks.append(f"Г: {st}")
+
+            # Пресеты
             if preset == "value" and best_ev < max(min_ev, settings.min_ev_pct):
                 continue
             if preset == "high_btts" and probs.p_btts_yes < 0.58:
@@ -190,6 +224,11 @@ def create_app() -> FastAPI:
             if preset == "high_over25" and probs.p_over_25 < 0.58:
                 continue
             if preset == "home_edge" and probs.p_home < 0.55:
+                continue
+            if preset == "ppg_edge":
+                if h_ppg is None or a_ppg is None or (h_ppg - a_ppg) < 0.6:
+                    continue
+            if preset == "streaks" and not streaks:
                 continue
             if min_ev > 0 and best_ev < min_ev:
                 continue
@@ -206,6 +245,9 @@ def create_app() -> FastAPI:
                 "referee": m.referee,
                 "home_ppg": h_ppg,
                 "away_ppg": a_ppg,
+                "home_form": h_form,
+                "away_form": a_form,
+                "streaks": streaks,
                 "home_glicko": m.home_glicko,
                 "away_glicko": m.away_glicko,
                 "lambda_home": probs.lambda_home,
@@ -232,6 +274,185 @@ def create_app() -> FastAPI:
 
         return {"count": len(rows), "matches": rows}
 
+    # ---------------- Match Deep Dive Card + Odds Movement Graph + On-Demand AI ----------------
+    @app.get("/api/matches/{match_id}")
+    async def api_match_detail(
+        match_id: int,
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        res = await db.execute(select(Match).where(Match.id == match_id))
+        m = res.scalar_one_or_none()
+        if not m:
+            raise HTTPException(status_code=404, detail="Матч не найден")
+
+        model_data = json.loads(m.model_json or "{}")
+        odds_map = model_data.get("odds") or {}
+        splits = model_data.get("splits") or {"home": {}, "away": {}}
+
+        lam_h = model_data.get("lambda_home")
+        lam_a = model_data.get("lambda_away")
+        if lam_h is None or lam_a is None:
+            lam_h, lam_a = estimate_expected_goals(
+                m.home_xg_avg, m.home_xga_avg, m.away_xg_avg, m.away_xga_avg, m.home_glicko, m.away_glicko
+            )
+        probs = compute_match_probabilities(lam_h, lam_a)
+
+        # Полная таблица рынков (Вероятность модели vs Честный кэф vs Кэф БК vs EV%)
+        model_probs_map = {
+            "1X2": {"HOME": probs.p_home, "DRAW": probs.p_draw, "AWAY": probs.p_away},
+            "OU_2_5": {"OVER": probs.p_over_25, "UNDER": probs.p_under_25},
+            "BTTS": {"YES": probs.p_btts_yes, "NO": probs.p_btts_no},
+        }
+        markets_table = []
+        for mk, sels in model_probs_map.items():
+            mk_odds = odds_map.get(mk) or {}
+            novig, margin = remove_vig(mk_odds) if mk_odds else ({}, 0.0)
+            for sel, mp in sels.items():
+                bk_odds = mk_odds.get(sel)
+                fair = round(1.0 / max(mp, 1e-6), 2)
+                ev = round((mp * bk_odds - 1.0) * 100.0, 2) if bk_odds else None
+                markets_table.append({
+                    "market": mk,
+                    "selection": sel,
+                    "model_prob_pct": round(mp * 100.0, 1),
+                    "bookie_novig_pct": round(novig[sel] * 100.0, 1) if sel in novig else None,
+                    "fair_odds": fair,
+                    "bookie_odds": bk_odds,
+                    "margin_pct": margin if bk_odds else None,
+                    "ev_pct": ev,
+                })
+
+        # История коэффициентов (прогрузы)
+        snap_res = await db.execute(
+            select(OddsSnapshot)
+            .where(OddsSnapshot.match_id == m.id)
+            .order_by(OddsSnapshot.captured_at.asc())
+            .limit(400)
+        )
+        snaps = snap_res.scalars().all()
+        series_map: dict[str, list[dict]] = defaultdict(list)
+        for s in snaps:
+            key = f"{s.market}:{s.selection}"
+            series_map[key].append({
+                "ts": s.captured_at.strftime("%d.%m %H:%M"),
+                "odds": s.odds,
+            })
+
+        odds_history = []
+        for key, pts in series_map.items():
+            if not pts:
+                continue
+            first_o = pts[0]["odds"]
+            last_o = pts[-1]["odds"]
+            drop_pct = round(((first_o - last_o) / first_o) * 100.0, 2) if first_o > 0 else 0.0
+            odds_history.append({
+                "key": key,
+                "open_odds": first_o,
+                "current_odds": last_o,
+                "drop_pct": drop_pct,
+                "points": pts[-30:],
+            })
+
+        # Подтягиваем травмы по требованию, если ещё пусто
+        injuries = json.loads(m.injuries_json or "[]")
+        if not injuries and m.status == "SCHEDULED":
+            async with aiohttp.ClientSession() as http:
+                client = SStatsClient(http)
+                fetched_inj = await client.get_game_injuries(m.external_id)
+                if fetched_inj:
+                    injuries = fetched_inj[:15]
+                    m.injuries_json = json.dumps(injuries, ensure_ascii=False)
+                    await db.commit()
+
+        pred_res = await db.execute(
+            select(ShadowPrediction).where(ShadowPrediction.match_id == m.id).order_by(ShadowPrediction.id.asc())
+        )
+        preds = [
+            {
+                "portfolio": p.portfolio,
+                "market": p.market,
+                "selection": p.selection,
+                "odds": p.odds_at_signal,
+                "ev_pct": p.ev_pct,
+                "clv_pct": p.clv_pct,
+                "status": p.status,
+                "reasoning": p.reasoning,
+                "hash_short": p.record_hash[:12],
+            }
+            for p in pred_res.scalars().all()
+        ]
+
+        return {
+            "match": {
+                "id": m.id,
+                "external_id": m.external_id,
+                "league": m.league_name,
+                "country": m.country,
+                "kickoff_at": m.kickoff_at.isoformat(),
+                "status": m.status,
+                "referee": m.referee,
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "home_goals": m.home_goals,
+                "away_goals": m.away_goals,
+                "home_glicko": m.home_glicko,
+                "away_glicko": m.away_glicko,
+                "lambda_home": probs.lambda_home,
+                "lambda_away": probs.lambda_away,
+            },
+            "splits": splits,
+            "markets": markets_table,
+            "top_scores": probs.top_scores,
+            "odds_history": odds_history,
+            "injuries": injuries,
+            "predictions": preds,
+        }
+
+    @app.post("/api/matches/{match_id}/ai-review")
+    async def api_match_ai_review(
+        match_id: int,
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        res = await db.execute(select(Match).where(Match.id == match_id))
+        m = res.scalar_one_or_none()
+        if not m:
+            raise HTTPException(status_code=404, detail="Матч не найден")
+
+        model_data = json.loads(m.model_json or "{}")
+        odds_map = model_data.get("odds") or {}
+        lam_h = model_data.get("lambda_home") or 1.4
+        lam_a = model_data.get("lambda_away") or 1.1
+        probs = compute_match_probabilities(lam_h, lam_a)
+        opps = find_value_opportunities(probs, odds_map, min_ev_pct=-10.0) if odds_map else []
+
+        if opps:
+            best = opps[0]
+            mk, sel, m_prob, bk_odds, ev = best.market, best.selection, best.model_prob, best.bookie_odds, best.ev_pct
+        else:
+            mk, sel, m_prob, bk_odds, ev = "1X2", "HOME", probs.p_home, round(1.0 / max(probs.p_home, 0.05), 2), 0.0
+
+        injuries = json.loads(m.injuries_json or "[]")
+        scout = AIScout()
+        review = await scout.review_signal(
+            match_label=f"{m.home_team} — {m.away_team}",
+            league=m.league_name,
+            market=mk,
+            selection=sel,
+            model_prob=m_prob,
+            odds=bk_odds,
+            ev_pct=ev,
+            steam_drop_pct=0.0,
+            injuries=injuries,
+            recent_news=[],
+            db=db,
+            purpose="manual_review",
+            force_allow=True,
+        )
+        await db.commit()
+        return {"market": f"{mk}:{sel}", "odds": bk_odds, "ev_pct": ev, "review": review}
+
     @app.get("/api/screener/export.csv")
     async def export_matchlist_csv(
         hours: int = Query(48, ge=1, le=168),
@@ -242,8 +463,8 @@ def create_app() -> FastAPI:
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
         writer.writerow([
-            "Kickoff (UTC)", "League", "Home", "Away", "xG_H", "xG_A",
-            "P1%", "PX%", "P2%", "Over2.5%", "BTTS%", "Best Signal", "Odds", "Fair Odds", "EV%"
+            "Kickoff (UTC)", "League", "Home", "Away", "PPG_H", "PPG_A", "xG_H", "xG_A",
+            "P1%", "PX%", "P2%", "Over2.5%", "BTTS%", "Streaks", "Best Signal", "Odds", "Fair Odds", "EV%"
         ])
         for m in data["matches"]:
             sig = m["best_signal"] or {}
@@ -252,6 +473,8 @@ def create_app() -> FastAPI:
                 m["league"],
                 m["home_team"],
                 m["away_team"],
+                m["home_ppg"] if m["home_ppg"] is not None else "",
+                m["away_ppg"] if m["away_ppg"] is not None else "",
                 m["lambda_home"],
                 m["lambda_away"],
                 m["p_home"],
@@ -259,6 +482,7 @@ def create_app() -> FastAPI:
                 m["p_away"],
                 m["p_over_25"],
                 m["p_btts_yes"],
+                " | ".join(m.get("streaks") or []),
                 f"{sig.get('market', '')}:{sig.get('selection', '')}" if sig else "",
                 sig.get("odds", ""),
                 sig.get("fair_odds", ""),
@@ -285,6 +509,7 @@ def create_app() -> FastAPI:
             "signals": [
                 {
                     "id": p.id,
+                    "match_id": p.match_id,
                     "portfolio": p.portfolio,
                     "league": p.league_name,
                     "match_label": p.match_label,
@@ -305,7 +530,7 @@ def create_app() -> FastAPI:
             ]
         }
 
-    # ---------------- Proof-of-Truth Lab (Verification & A/B Audit) ----------------
+    # ---------------- Proof-of-Truth Lab (Live Audit + Real SStats Walk-Forward) ----------------
     @app.get("/api/truth/audit")
     async def api_truth_audit(_: dict = Depends(require_user), db: AsyncSession = Depends(get_db)):
         res = await db.execute(select(ShadowPrediction).order_by(ShadowPrediction.id.asc()))
@@ -314,6 +539,7 @@ def create_app() -> FastAPI:
         serialized = [
             {
                 "id": p.id,
+                "match_id": p.match_id,
                 "external_match_id": p.external_match_id,
                 "portfolio": p.portfolio,
                 "league_name": p.league_name,
@@ -355,7 +581,41 @@ def create_app() -> FastAPI:
         _: dict = Depends(require_user),
     ):
         season = generate_synthetic_season(num_teams=18, seed=42)
-        return run_walk_forward_backtest(season, min_matches_per_team=5, min_ev_pct=min_ev)
+        return run_walk_forward_backtest(
+            season, min_matches_per_team=5, min_ev_pct=min_ev, source_label="SYNTHETIC_DEMO"
+        )
+
+    @app.post("/api/truth/backtest/sstats")
+    async def api_run_sstats_backtest(
+        year: int = Query(2025, ge=2020, le=2026),
+        league_id: int = Query(0, ge=0),
+        min_ev: float = Query(4.0, ge=0.0, le=25.0),
+        min_matches: int = Query(5, ge=2, le=15),
+        max_records: int = Query(1000, ge=100, le=3000),
+        _: dict = Depends(require_user),
+    ):
+        async with aiohttp.ClientSession() as http:
+            client = SStatsClient(http)
+            raw_rows = await client.fetch_historical_season(
+                year=year,
+                league_id=league_id if league_id > 0 else None,
+                max_records=max_records,
+            )
+
+        hist_matches = convert_sstats_rows_to_backtest(raw_rows)
+        if not hist_matches:
+            raise HTTPException(
+                status_code=404,
+                detail=f"SStats.net не вернул завершённых матчей с кэфами за {year} (league_id={league_id})",
+            )
+
+        label = f"SSTATS_{year}_L{league_id if league_id > 0 else 'ALL'}"
+        return run_walk_forward_backtest(
+            hist_matches,
+            min_matches_per_team=min_matches,
+            min_ev_pct=min_ev,
+            source_label=label,
+        )
 
     # ---------------- Admin Control, Beta Invites & Diagnostics ----------------
     @app.post("/api/admin/access-mode")
@@ -405,7 +665,6 @@ def create_app() -> FastAPI:
     @app.get("/api/admin/health-check")
     async def api_health_check(_: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
         checks = []
-        # 1. Database
         t0 = time.perf_counter()
         try:
             await db.execute(select(User.id).limit(1))
@@ -418,7 +677,6 @@ def create_app() -> FastAPI:
         except Exception as e:
             checks.append({"service": "База данных", "status": "FAIL", "latency_ms": 0, "details": str(e)[:120]})
 
-        # 2. SStats.net API
         t0 = time.perf_counter()
         async with aiohttp.ClientSession() as http:
             client = SStatsClient(http)
@@ -447,12 +705,17 @@ def create_app() -> FastAPI:
                     "details": f"Анонимный режим (без SSTATS_API_KEY), лиг: {len(leagues)}" if leagues else "Нет ответа от api.sstats.net",
                 })
 
-        # 3. AI Scout & Telegram Notary
+        scout = AIScout()
+        tokens_today = await scout.get_today_tokens_used(db)
         checks.append({
             "service": "AI Scout (Shadow C)",
             "status": "OK" if (settings.ai_scout_enabled and settings.llm_api_key) else "SKIP",
             "latency_ms": 0,
-            "details": f"Модель: {settings.llm_smart_model}" if settings.ai_scout_enabled else "Отключён (0 токенов — работают Shadow A/B)",
+            "details": (
+                f"Модель: {settings.llm_smart_model} | токены сегодня: {tokens_today}/{settings.llm_max_tokens_day}"
+                if settings.ai_scout_enabled
+                else f"Отключён (0 токенов — работают Shadow A/B; лимит {settings.llm_max_tokens_day}/день)"
+            ),
         })
         checks.append({
             "service": "Telegram Нотариус",

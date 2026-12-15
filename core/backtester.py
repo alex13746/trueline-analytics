@@ -2,6 +2,7 @@ from collections import defaultdict
 from dataclasses import asdict
 import math
 import random
+from collectors.sstats import parse_sstats_game
 from core.math_engine import (
     compute_match_probabilities,
     estimate_expected_goals,
@@ -10,22 +11,45 @@ from core.math_engine import (
 from core.truth_engine import compute_clv_pct, evaluate_outcome, evaluate_portfolio_truth
 
 
+def convert_sstats_rows_to_backtest(raw_rows: list[dict]) -> list[dict]:
+    """Преобразует сырые записи SStats.net (/Games/query) во входной формат Walk-Forward бэктестера."""
+    converted: list[dict] = []
+    for raw in raw_rows:
+        p = parse_sstats_game(raw)
+        if not p:
+            continue
+        if p["home_goals"] is None or p["away_goals"] is None:
+            continue
+        odds = p.get("inline_odds") or {}
+        if not odds.get("1X2"):
+            continue
+        converted.append({
+            "id": p["external_id"],
+            "kickoff_at": p["kickoff_at"].isoformat(),
+            "league": f"{p['league_name']} ({p['country']})" if p["country"] else p["league_name"],
+            "league_id": p["league_id"],
+            "home_team": p["home_team"],
+            "away_team": p["away_team"],
+            "home_goals": p["home_goals"],
+            "away_goals": p["away_goals"],
+            "home_xg": p.get("home_xg_avg"),
+            "away_xg": p.get("away_xg_avg"),
+            "pre_glicko_home": p.get("home_glicko"),
+            "pre_glicko_away": p.get("away_glicko"),
+            "odds": odds,
+        })
+    return converted
+
+
 def run_walk_forward_backtest(
     historical_matches: list[dict],
     min_matches_per_team: int = 5,
     min_ev_pct: float = 4.0,
+    source_label: str = "WALK_FORWARD_BACKTEST",
 ) -> dict:
     """
     Строгий хронологический Walk-Forward прогон БЕЗ заглядывания в будущее (Zero-Leakage).
-    Каждый элемент historical_matches:
-    {
-      "id": int, "kickoff_at": str, "league": str,
-      "home_team": str, "away_team": str,
-      "home_goals": int, "away_goals": int,
-      "home_xg": float | None, "away_xg": float | None,
-      "odds": {"1X2": {"HOME": ..., "DRAW": ..., "AWAY": ...}, "OU_2_5": {...}, "BTTS": {...}},
-      "closing_novig_odds": {"1X2:HOME": ..., ...}  # опционально
-    }
+    Считает общий научный отчёт + разбивку по лигам (by_league), чтобы сразу отсеять слабые лиги.
     """
     ordered = sorted(historical_matches, key=lambda m: str(m.get("kickoff_at", "")))
 
@@ -37,6 +61,7 @@ def run_walk_forward_backtest(
     elo: dict[str, float] = defaultdict(lambda: 1500.0)
 
     simulated_records: list[dict] = []
+    by_league_records: dict[str, list[dict]] = defaultdict(list)
     matches_evaluated = 0
 
     for m in ordered:
@@ -44,6 +69,7 @@ def run_walk_forward_backtest(
         a = m["away_team"]
         hg = int(m["home_goals"])
         ag = int(m["away_goals"])
+        league_lbl = str(m.get("league") or "Unknown")
 
         h_played = len(team_home_gf[h]) + len(team_away_gf[h])
         a_played = len(team_home_gf[a]) + len(team_away_gf[a])
@@ -72,18 +98,21 @@ def run_walk_forward_backtest(
                 else sum(team_home_ga[a][-8:]) / len(team_home_ga[a][-8:])
             )
 
+            # Используем предматчевый Glicko-2 (если есть в реальных данных) или наш накопительный Elo
+            g_h = float(m["pre_glicko_home"]) if m.get("pre_glicko_home") is not None else elo[h]
+            g_a = float(m["pre_glicko_away"]) if m.get("pre_glicko_away") is not None else elo[a]
+
             lam_h, lam_a = estimate_expected_goals(
                 home_xg=h_xg_avg,
                 home_xga=h_xga_avg,
                 away_xg=a_xg_avg,
                 away_xga=a_xga_avg,
-                home_glicko=elo[h],
-                away_glicko=elo[a],
+                home_glicko=g_h,
+                away_glicko=g_a,
             )
             probs = compute_match_probabilities(lam_h, lam_a)
             opps = find_value_opportunities(probs, m["odds"], min_ev_pct=min_ev_pct)
 
-            # Берём лучший сигнал на матч, чтобы избежать корреляции ставок внутри одной игры
             if opps:
                 best = opps[0]
                 outcome = evaluate_outcome(best.market, best.selection, hg, ag)
@@ -91,8 +120,9 @@ def run_walk_forward_backtest(
                     pnl = round((best.bookie_odds - 1.0) if outcome == 1 else -1.0, 4)
                     close_key = f"{best.market}:{best.selection}"
                     close_nv = (m.get("closing_novig_odds") or {}).get(close_key)
-                    simulated_records.append({
+                    rec = {
                         "match_label": f"{h} vs {a}",
+                        "league": league_lbl,
                         "market": best.market,
                         "selection": best.selection,
                         "model_prob": best.model_prob,
@@ -103,7 +133,9 @@ def run_walk_forward_backtest(
                         "status": "WON" if outcome == 1 else "LOST",
                         "outcome": outcome,
                         "flat_pnl": pnl,
-                    })
+                    }
+                    simulated_records.append(rec)
+                    by_league_records[league_lbl].append(rec)
 
         # 2. ОБНОВЛЕНИЕ СТАТИСТИКИ СТРОГО ПОСЛЕ МАТЧА
         obs_h = float(m.get("home_xg") if m.get("home_xg") is not None else hg)
@@ -113,26 +145,45 @@ def run_walk_forward_backtest(
         team_away_gf[a].append(obs_a)
         team_away_ga[a].append(obs_h)
 
-        # Обновление упрощённого рейтинга силы (Elo/Glicko-proxy)
         exp_h = 1.0 / (1.0 + 10.0 ** ((elo[a] - (elo[h] + 55.0)) / 400.0))
         res_h = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
         k_factor = 24.0
         elo[h] += k_factor * (res_h - exp_h)
         elo[a] -= k_factor * (res_h - exp_h)
 
-    report = evaluate_portfolio_truth("WALK_FORWARD_BACKTEST", simulated_records)
+    report = evaluate_portfolio_truth(source_label, simulated_records)
+
+    league_breakdown = []
+    for lg, recs in sorted(by_league_records.items(), key=lambda kv: len(kv[1]), reverse=True):
+        lr = evaluate_portfolio_truth(lg, recs)
+        league_breakdown.append({
+            "league": lg,
+            "settled_count": lr.settled_count,
+            "win_rate_pct": lr.win_rate_pct,
+            "flat_profit_units": lr.flat_profit_units,
+            "flat_yield_pct": lr.flat_yield_pct,
+            "brier_model": lr.brier_model,
+            "brier_bookie": lr.brier_bookie,
+            "brier_skill_score": lr.brier_skill_score,
+            "p_value": lr.p_value,
+            "recommendation": (
+                "KEEP"
+                if (lr.flat_yield_pct > 0 and (lr.brier_skill_score or -1) >= -0.02)
+                else ("WATCH" if lr.settled_count < 30 else "DROP")
+            ),
+        })
+
     return {
+        "source": source_label,
         "total_matches_input": len(ordered),
         "matches_evaluated": matches_evaluated,
         "report": asdict(report),
+        "by_league": league_breakdown[:25],
     }
 
 
 def generate_synthetic_season(num_teams: int = 18, seed: int = 42) -> list[dict]:
-    """
-    Генератор реалистичного футбольного сезона (306 матчей) для самопроверки
-    движка Walk-Forward без внешнего API-ключа.
-    """
+    """Генератор реалистичного футбольного сезона (306 матчей) для офлайн-самопроверки."""
     rng = random.Random(seed)
     teams = [f"Club_{i:02d}" for i in range(1, num_teams + 1)]
     true_att = {t: rng.uniform(0.75, 1.38) for t in teams}
@@ -161,7 +212,6 @@ def generate_synthetic_season(num_teams: int = 18, seed: int = 42) -> list[dict]
         hg = sample_poisson(lam_h)
         ag = sample_poisson(lam_a)
 
-        # Имитация неидеальной ранней линии букмекера (шум ±7% + маржа 5%)
         true_probs = compute_match_probabilities(lam_h, lam_a)
         margin = 1.05
         noise_h = rng.uniform(0.92, 1.08)

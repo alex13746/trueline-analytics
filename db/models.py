@@ -183,3 +183,14 @@ class NewsSignal(Base):
     impact_score: Mapped[float] = mapped_column(Float, default=0.0)  # -1..+1
     category: Mapped[str] = mapped_column(String(40), default="general")  # injury | rotation | coach | motivation
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LlmUsageLog(Base):
+    __tablename__ = "llm_usage_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    day_utc: Mapped[str] = mapped_column(String(10), index=True)  # YYYY-MM-DD
+    model: Mapped[str] = mapped_column(String(80))
+    purpose: Mapped[str] = mapped_column(String(40))  # shadow_c | manual_review
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
