@@ -28,70 +28,144 @@ class AnalyticsPipeline:
 
     async def sync_upcoming_matches(self, db: AsyncSession) -> dict:
         cfg = settings.load_leagues_config()
-        leagues = [l for l in cfg.get("leagues", []) if l.get("enabled")]
+        filter_by_leagues = bool(cfg.get("filter_by_leagues", False))
+        enabled_leagues = [l for l in cfg.get("leagues", []) if l.get("enabled")]
+        allowed_names = {str(l.get("name", "")).strip().lower() for l in enabled_leagues}
+
         now = datetime.now(timezone.utc)
-        from_str = (now - timedelta(hours=6)).strftime("%Y-%m-%d")
-        to_str = (now + timedelta(days=2)).strftime("%Y-%m-%d")
+        from_dt = (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
+        to_dt = (now + timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+
+        # 1. Основной быстрый путь: POST /Games/query (1 запрос на все матчи с Glicko-2, xG и 1X2 кэфами)
+        source_used = "POST /Games/query"
+        raw_games = await self.sstats.query_games(
+            condition=f"Date >= '{from_dt}' AND Date <= '{to_dt}'",
+            order="Date ASC",
+            limit=250,
+        )
+
+        # 2. Резервный путь: GET /Games/list?Upcoming=true
+        if not raw_games:
+            source_used = "GET /Games/list"
+            raw_games = await self.sstats.get_games_list(upcoming=True, limit=150)
 
         synced = 0
-        for lg in leagues:
-            lid = lg.get("sstats_id")
-            games = await self.sstats.get_games_list(
-                league_id=lid, from_date=from_str, to_date=to_str, limit=40
-            )
-            for raw in games:
-                parsed = parse_sstats_game(raw)
-                if not parsed:
+        skipped_by_league = 0
+
+        for raw in raw_games:
+            parsed = parse_sstats_game(raw)
+            if not parsed:
+                continue
+
+            if filter_by_leagues and allowed_names:
+                if parsed["league_name"].strip().lower() not in allowed_names:
+                    skipped_by_league += 1
                     continue
 
-                res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
-                match = res.scalar_one_or_none()
-                if not match:
-                    match = Match(**parsed)
-                    db.add(match)
-                    await db.flush()
-                else:
-                    match.status = parsed["status"]
-                    match.kickoff_at = parsed["kickoff_at"]
-                    match.home_goals = parsed["home_goals"]
-                    match.away_goals = parsed["away_goals"]
-                    if parsed["referee"]:
-                        match.referee = parsed["referee"]
+            inline_odds = parsed.pop("inline_odds", {})
+            glicko_h = parsed.pop("home_glicko", None)
+            glicko_a = parsed.pop("away_glicko", None)
+            xg_h = parsed.pop("home_xg_avg", None)
+            xg_a = parsed.pop("away_xg_avg", None)
 
-                # Подгружаем Glicko-2 / xG, если матч предстоящий и ещё не обогащён
-                if match.status == "SCHEDULED" and match.home_glicko is None:
-                    glicko = await self.sstats.get_game_glicko(match.external_id)
-                    if isinstance(glicko, dict):
-                        match.home_glicko = _safe_float(glicko.get("homeRating") or glicko.get("homeGlicko"))
-                        match.away_glicko = _safe_float(glicko.get("awayRating") or glicko.get("awayGlicko"))
-                        match.home_xg_avg = _safe_float(glicko.get("homeXg") or glicko.get("homeExpectedGoals"))
-                        match.away_xg_avg = _safe_float(glicko.get("awayXg") or glicko.get("awayExpectedGoals"))
+            res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
+            match = res.scalar_one_or_none()
+            if not match:
+                match = Match(**parsed)
+                db.add(match)
+                await db.flush()
+            else:
+                match.status = parsed["status"]
+                match.kickoff_at = parsed["kickoff_at"]
+                match.home_goals = parsed["home_goals"]
+                match.away_goals = parsed["away_goals"]
+                if parsed["referee"]:
+                    match.referee = parsed["referee"]
 
-                    injuries = await self.sstats.get_game_injuries(match.external_id)
-                    if injuries:
-                        match.injuries_json = json.dumps(injuries[:15], ensure_ascii=False)
+            if glicko_h is not None:
+                match.home_glicko = glicko_h
+            if glicko_a is not None:
+                match.away_glicko = glicko_a
+            if xg_h is not None:
+                match.home_xg_avg = xg_h
+            if xg_a is not None:
+                match.away_xg_avg = xg_a
 
-                synced += 1
+            # Дообогащение через /Games/glicko/{id} только если Glicko/xG не пришли в основном ответе
+            if match.status == "SCHEDULED" and match.home_glicko is None and synced < 25:
+                glicko = await self.sstats.get_game_glicko(match.external_id)
+                if isinstance(glicko, dict):
+                    match.home_glicko = _safe_float(glicko.get("homeRating") or glicko.get("homeGlicko"))
+                    match.away_glicko = _safe_float(glicko.get("awayRating") or glicko.get("awayGlicko"))
+                    match.home_xg_avg = _safe_float(glicko.get("homeXg") or glicko.get("homeExpectedGoals"))
+                    match.away_xg_avg = _safe_float(glicko.get("awayXg") or glicko.get("awayExpectedGoals"))
+
+            # Сразу сохраняем модель и встроенные 1X2 коэффициенты в match.model_json
+            existing_model = json.loads(match.model_json or "{}")
+            merged_odds = existing_model.get("odds") or {}
+            if inline_odds.get("1X2"):
+                merged_odds["1X2"] = inline_odds["1X2"]
+
+            lam_h, lam_a = estimate_expected_goals(
+                home_xg=match.home_xg_avg,
+                home_xga=match.home_xga_avg,
+                away_xg=match.away_xg_avg,
+                away_xga=match.away_xga_avg,
+                home_glicko=match.home_glicko,
+                away_glicko=match.away_glicko,
+            )
+            probs = compute_match_probabilities(lam_h, lam_a)
+            match.model_json = json.dumps(
+                {
+                    "lambda_home": probs.lambda_home,
+                    "lambda_away": probs.lambda_away,
+                    "p_home": probs.p_home,
+                    "p_draw": probs.p_draw,
+                    "p_away": probs.p_away,
+                    "p_over_25": probs.p_over_25,
+                    "p_btts_yes": probs.p_btts_yes,
+                    "top_scores": probs.top_scores,
+                    "odds": merged_odds,
+                },
+                ensure_ascii=False,
+            )
+            synced += 1
+
         await db.commit()
-        return {"synced_matches": synced, "leagues_checked": len(leagues)}
+        return {
+            "source": source_used,
+            "raw_received": len(raw_games),
+            "synced_matches": synced,
+            "skipped_by_league": skipped_by_league,
+        }
 
     async def sync_odds_and_generate_predictions(self, db: AsyncSession) -> dict:
         now = datetime.now(timezone.utc)
         horizon = now + timedelta(hours=36)
 
         res = await db.execute(
-            select(Match).where(
+            select(Match)
+            .where(
                 Match.status == "SCHEDULED",
                 Match.kickoff_at >= now,
                 Match.kickoff_at <= horizon,
             )
+            .order_by(Match.kickoff_at.asc())
+            .limit(60)
         )
         matches = res.scalars().all()
         snapshots_saved = 0
         predictions_created = 0
 
         for m in matches:
-            odds_map = await self.sstats.get_game_odds(m.external_id)
+            existing_model = json.loads(m.model_json or "{}")
+            odds_map = dict(existing_model.get("odds") or {})
+
+            # Добираем расширенные рынки (OU_2_5, BTTS) из /Odds/{id}, сохраняя 1X2 если оно уже есть
+            ext_odds = await self.sstats.get_game_odds(m.external_id)
+            for mk, sels in ext_odds.items():
+                odds_map[mk] = sels
+
             if not odds_map:
                 continue
 
@@ -112,7 +186,6 @@ class AnalyticsPipeline:
 
             await db.flush()
 
-            # Пересчёт математической модели
             lam_h, lam_a = estimate_expected_goals(
                 home_xg=m.home_xg_avg,
                 home_xga=m.home_xga_avg,
@@ -138,7 +211,6 @@ class AnalyticsPipeline:
                 ensure_ascii=False,
             )
 
-            # Если до матча <= 15 мин — фиксируем Closing Line для расчёта CLV
             if is_closing_window:
                 await self._update_closing_lines(db, m.id, odds_map)
                 continue
@@ -162,7 +234,7 @@ class AnalyticsPipeline:
             if created_a:
                 predictions_created += 1
 
-            # 2) SHADOW_B: Математика + отсутствие отката линии против нас (или наличие прогруза)
+            # 2) SHADOW_B: Математика + отсутствие отката линии против нас
             if steam_drop >= -2.5:
                 created_b = await self._record_shadow_prediction(
                     db=db,
@@ -180,7 +252,9 @@ class AnalyticsPipeline:
             if self.scout.enabled and steam_drop >= -2.5:
                 exists_c = await self._prediction_exists(db, m.id, "SHADOW_C", best.market, best.selection)
                 if not exists_c:
-                    injuries = json.loads(m.injuries_json or "[]")
+                    injuries = await self.sstats.get_game_injuries(m.external_id)
+                    if injuries:
+                        m.injuries_json = json.dumps(injuries[:15], ensure_ascii=False)
                     ai_res = await self.scout.review_signal(
                         match_label=f"{m.home_team} — {m.away_team}",
                         league=m.league_name,
@@ -220,7 +294,6 @@ class AnalyticsPipeline:
             if not match:
                 continue
 
-            # Если время матча прошло более 2.5 часов, запрашиваем итог у API
             now = datetime.now(timezone.utc)
             if match.status != "FINISHED" and match.kickoff_at < now - timedelta(hours=2, minutes=30):
                 detail = await self.sstats.get_game_details(match.external_id)
@@ -258,7 +331,6 @@ class AnalyticsPipeline:
         first = res.scalar_one_or_none()
         if not first or first.odds <= 1.0:
             return 0.0
-        # Положительный % означает падение коэффициента (прогруз на наш исход)
         return round(((first.odds - current_odds) / first.odds) * 100.0, 2)
 
     async def _update_closing_lines(
@@ -312,7 +384,7 @@ class AnalyticsPipeline:
 
         now = datetime.now(timezone.utc)
         if now >= match.kickoff_at:
-            return False  # Античит: запрещено писать прогноз после стартового свистка
+            return False
 
         last_res = await db.execute(
             select(ShadowPrediction.record_hash).order_by(desc(ShadowPrediction.id)).limit(1)

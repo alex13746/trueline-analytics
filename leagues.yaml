@@ -1,64 +1,54 @@
-# Отслеживаемые лиги для MVP v1 (ID лиг синхронизируются с SStats.net API по названию/стране или явному id).
-# На этапе тестирования держим фокус на ликвидных лигах с качественной линией закрытия.
+# Настройки лиг и чистоты данных TrueLine Analytics
+# filter_by_leagues: false — загружает все доступные матчи на ближайшие 48ч (фильтрация по лиге доступна в Скринере).
+# Установите true, если хотите ограничить сбор только списком ниже.
+filter_by_leagues: false
 
 leagues:
   - name: Premier League
     country: England
     sstats_id: 39
     enabled: true
-    tier: top
   - name: La Liga
     country: Spain
     sstats_id: 140
     enabled: true
-    tier: top
   - name: Serie A
     country: Italy
     sstats_id: 135
     enabled: true
-    tier: top
   - name: Bundesliga
     country: Germany
     sstats_id: 78
     enabled: true
-    tier: top
   - name: Ligue 1
     country: France
     sstats_id: 61
     enabled: true
-    tier: top
   - name: Premier League
     country: Russia
     sstats_id: 235
     enabled: true
-    tier: secondary
   - name: Eredivisie
     country: Netherlands
     sstats_id: 88
     enabled: true
-    tier: secondary
   - name: Primeira Liga
     country: Portugal
     sstats_id: 94
     enabled: true
-    tier: secondary
   - name: Championship
     country: England
     sstats_id: 40
     enabled: true
-    tier: secondary
   - name: UEFA Champions League
     country: World
     sstats_id: 2
     enabled: true
-    tier: top
 
-# Фильтры чистоты данных (защита от «мусорных» выборок)
 data_quality:
   min_matches_played: 5
   max_bookmaker_margin_pct: 8.5
 
-# Спортивные RSS-ленты для контекстного контура Shadow C (травмы, ротация, отставки)
 sports_rss:
   - name: bbc_football
     url: https://feeds.bbci.co.uk/sport/football/rss.xml

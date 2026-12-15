@@ -1,23 +1,73 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import time
-import aiohttp
-from config import settings
+try:
+    import aiohttp
+except ImportError:
+    aiohttp = None  # type: ignore
+try:
+    from config import settings
+except Exception:
+    class _FallbackSettings:
+        sstats_base_url = 'https://api.sstats.net'
+        sstats_api_key = ''
+        sstats_rate_limit_per_min = 25
+    settings = _FallbackSettings()  # type: ignore
 
 BROWSER_HEADERS = {
-    "User-Agent": "TrueLineAnalytics/1.0 (+https://trueline.local)",
+    "User-Agent": "TrueLineAnalytics/1.1 (+https://trueline.local)",
     "Accept": "application/json",
 }
+
+QUERY_FIELDS = [
+    "Id",
+    "Date",
+    "LeagueId",
+    "LeagueName",
+    "CountryName",
+    "Year",
+    "Status",
+    "HomeTeamId",
+    "HomeTeamName",
+    "AwayTeamId",
+    "AwayTeamName",
+    "ScoreHomeFT",
+    "ScoreAwayFT",
+    "Winner1",
+    "WinnerX",
+    "Winner2",
+    "ExpectedGoalsHome",
+    "ExpectedGoalsAway",
+    "GlickoRatingHome",
+    "GlickoRatingAway",
+    "GlickoXgHome",
+    "GlickoXgAway",
+]
+
+
+def _ci_get(d: dict, *keys):
+    """Регистронезависимый поиск ключа в словаре (поддержка PascalCase и camelCase)."""
+    if not isinstance(d, dict):
+        return None
+    for k in keys:
+        if k in d and d[k] is not None:
+            return d[k]
+    lower_map = {str(k).lower(): v for k, v in d.items() if v is not None}
+    for k in keys:
+        lk = k.lower()
+        if lk in lower_map:
+            return lower_map[lk]
+    return None
 
 
 class SStatsClient:
     """
     Асинхронный клиент для https://api.sstats.net (OpenAPI 3.2).
-    Поддерживает rate-limit, проверку остатка квоты (/Account/Info),
-    список матчей, Glicko-2/xG, травмы и коэффициенты.
+    Использует POST /Games/query для пакетного получения матчей с Glicko-2, xG и 1X2 кэфами
+    за один запрос, с резервным переходом на GET /Games/list.
     """
 
-    def __init__(self, session: aiohttp.ClientSession):
+    def __init__(self, session):
         self.session = session
         self.base_url = settings.sstats_base_url.rstrip("/")
         self.api_key = settings.sstats_api_key.strip()
@@ -25,17 +75,20 @@ class SStatsClient:
         self._last_req_ts = 0.0
         self._lock = asyncio.Lock()
 
+    async def _throttle(self) -> None:
+        async with self._lock:
+            elapsed = time.monotonic() - self._last_req_ts
+            if elapsed < self._min_interval:
+                await asyncio.sleep(self._min_interval - elapsed)
+            self._last_req_ts = time.monotonic()
+
     async def _get(self, path: str, params: dict | None = None, skip_rate_limit: bool = False) -> dict | list | None:
         query = dict(params or {})
         if self.api_key:
             query["apikey"] = self.api_key
 
         if not skip_rate_limit:
-            async with self._lock:
-                elapsed = time.monotonic() - self._last_req_ts
-                if elapsed < self._min_interval:
-                    await asyncio.sleep(self._min_interval - elapsed)
-                self._last_req_ts = time.monotonic()
+            await self._throttle()
 
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
@@ -43,7 +96,25 @@ class SStatsClient:
                 url,
                 params=query,
                 headers=BROWSER_HEADERS,
-                timeout=aiohttp.ClientTimeout(total=15),
+                timeout=aiohttp.ClientTimeout(total=18),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                return await resp.json()
+        except Exception:
+            return None
+
+    async def _post(self, path: str, payload: dict) -> dict | list | None:
+        query = {"apikey": self.api_key} if self.api_key else {}
+        await self._throttle()
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        try:
+            async with self.session.post(
+                url,
+                params=query,
+                json=payload,
+                headers={**BROWSER_HEADERS, "Content-Type": "application/json"},
+                timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status != 200:
                     return None
@@ -62,12 +133,30 @@ class SStatsClient:
             return res.get("data") or []
         return res if isinstance(res, list) else []
 
+    async def query_games(
+        self,
+        condition: str,
+        order: str = "Date ASC",
+        limit: int = 250,
+        offset: int = 0,
+    ) -> list[dict]:
+        payload = {
+            "Condition": condition,
+            "Fields": QUERY_FIELDS,
+            "Order": order,
+            "Limit": limit,
+            "Offset": offset,
+            "Format": "json",
+        }
+        res = await self._post("/Games/query", payload)
+        if isinstance(res, dict):
+            return res.get("data") or []
+        return res if isinstance(res, list) else []
+
     async def get_games_list(
         self,
         league_id: int | None = None,
         year: int | None = None,
-        from_date: str | None = None,
-        to_date: str | None = None,
         upcoming: bool | None = None,
         ended: bool | None = None,
         limit: int = 100,
@@ -77,10 +166,6 @@ class SStatsClient:
             params["LeagueId"] = league_id
         if year is not None:
             params["Year"] = year
-        if from_date:
-            params["From"] = from_date
-        if to_date:
-            params["To"] = to_date
         if upcoming is not None:
             params["Upcoming"] = str(upcoming).lower()
         if ended is not None:
@@ -111,7 +196,7 @@ class SStatsClient:
 
     async def get_game_odds(self, game_id: int) -> dict[str, dict[str, float]]:
         """
-        Извлекает лучшие/усреднённые коэффициенты на 1X2, OU_2_5 и BTTS
+        Извлекает усреднённые коэффициенты на 1X2, OU_2_5 и BTTS
         из эндпоинта /Odds/{gameId}.
         """
         res = await self._get(f"/Odds/{game_id}")
@@ -178,20 +263,28 @@ class SStatsClient:
         return result
 
 
+def _to_float(val) -> float | None:
+    try:
+        f = float(val) if val is not None else None
+        return f if (f is not None and f > 0) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_sstats_game(raw: dict) -> dict | None:
-    """Нормализует объект матча SStats.net (поддержка camelCase и PascalCase)."""
+    """Нормализует объект матча SStats.net (поддержка /Games/query и /Games/list)."""
     if not isinstance(raw, dict):
         return None
-    ext_id = raw.get("id") or raw.get("Id") or raw.get("gameId")
+    ext_id = _ci_get(raw, "Id", "id", "gameId")
     if not ext_id:
         return None
 
-    home_obj = raw.get("homeTeam") or raw.get("HomeTeam") or {}
-    away_obj = raw.get("awayTeam") or raw.get("AwayTeam") or {}
-    season_obj = raw.get("season") or raw.get("Season") or {}
-    league_obj = season_obj.get("league") or raw.get("league") or raw.get("League") or {}
+    home_obj = _ci_get(raw, "homeTeam", "HomeTeam") or {}
+    away_obj = _ci_get(raw, "awayTeam", "AwayTeam") or {}
+    season_obj = _ci_get(raw, "season", "Season") or {}
+    league_obj = (season_obj.get("league") if isinstance(season_obj, dict) else None) or _ci_get(raw, "league", "League") or {}
 
-    date_raw = raw.get("date") or raw.get("Date") or raw.get("dateUtc")
+    date_raw = _ci_get(raw, "Date", "date", "dateUtc")
     kickoff = datetime.now(timezone.utc) + timedelta(hours=2)
     if isinstance(date_raw, str):
         try:
@@ -201,30 +294,56 @@ def parse_sstats_game(raw: dict) -> dict | None:
         except ValueError:
             pass
 
-    status_raw = str(raw.get("statusName") or raw.get("status") or "SCHEDULED").upper()
-    if any(k in status_raw for k in ("FT", "FINISH", "ENDED", "AET", "PEN")):
+    h_goals = _ci_get(raw, "ScoreHomeFT", "ScoreHome", "homeResult", "homeGoals")
+    a_goals = _ci_get(raw, "ScoreAwayFT", "ScoreAway", "awayResult", "awayGoals")
+
+    status_val = _ci_get(raw, "statusName", "Status", "status")
+    status_str = str(status_val or "").upper()
+    if any(k in status_str for k in ("FT", "FINISH", "ENDED", "AET", "PEN")) or status_str in ("8", "9", "10"):
         status = "FINISHED"
-    elif any(k in status_raw for k in ("LIVE", "1H", "2H", "HT")):
+    elif any(k in status_str for k in ("LIVE", "1H", "2H", "HT")) or status_str in ("3", "4", "5", "6", "7"):
         status = "LIVE"
+    elif h_goals is not None and a_goals is not None and kickoff < datetime.now(timezone.utc) - timedelta(hours=2):
+        status = "FINISHED"
     else:
         status = "SCHEDULED"
 
-    h_goals = raw.get("homeResult") if raw.get("homeResult") is not None else raw.get("homeGoals")
-    a_goals = raw.get("awayResult") if raw.get("awayResult") is not None else raw.get("awayGoals")
+    league_id = (league_obj.get("id") if isinstance(league_obj, dict) else None) or _ci_get(raw, "LeagueId", "leagueId") or 0
+    league_name = (league_obj.get("name") if isinstance(league_obj, dict) else None) or _ci_get(raw, "LeagueName", "leagueName") or "Unknown League"
+    country_obj = league_obj.get("country") if isinstance(league_obj, dict) else None
+    country = (country_obj.get("name") if isinstance(country_obj, dict) else None) or _ci_get(raw, "CountryName", "country") or ""
+
+    home_team_id = (home_obj.get("id") if isinstance(home_obj, dict) else None) or _ci_get(raw, "HomeTeamId", "homeTeamId") or 0
+    home_team = (home_obj.get("name") if isinstance(home_obj, dict) else None) or _ci_get(raw, "HomeTeamName", "homeTeamName") or "Home"
+    away_team_id = (away_obj.get("id") if isinstance(away_obj, dict) else None) or _ci_get(raw, "AwayTeamId", "awayTeamId") or 0
+    away_team = (away_obj.get("name") if isinstance(away_obj, dict) else None) or _ci_get(raw, "AwayTeamName", "awayTeamName") or "Away"
+
+    # Встроенные 1X2 коэффициенты из /Games/query
+    w1 = _to_float(_ci_get(raw, "Winner1", "winner1"))
+    wx = _to_float(_ci_get(raw, "WinnerX", "winnerX"))
+    w2 = _to_float(_ci_get(raw, "Winner2", "winner2"))
+    inline_odds = {}
+    if w1 and wx and w2 and w1 > 1.01 and wx > 1.01 and w2 > 1.01:
+        inline_odds["1X2"] = {"HOME": round(w1, 3), "DRAW": round(wx, 3), "AWAY": round(w2, 3)}
 
     return {
         "external_id": int(ext_id),
-        "league_id": int(league_obj.get("id") or raw.get("leagueId") or 0),
-        "league_name": str(league_obj.get("name") or raw.get("leagueName") or "Unknown League"),
-        "country": str((league_obj.get("country") or {}).get("name") or raw.get("country") or ""),
-        "season": int(season_obj.get("year") or raw.get("year") or datetime.now(timezone.utc).year),
-        "home_team_id": int(home_obj.get("id") or raw.get("homeTeamId") or 0),
-        "home_team": str(home_obj.get("name") or raw.get("homeTeamName") or "Home"),
-        "away_team_id": int(away_obj.get("id") or raw.get("awayTeamId") or 0),
-        "away_team": str(away_obj.get("name") or raw.get("awayTeamName") or "Away"),
+        "league_id": int(league_id),
+        "league_name": str(league_name),
+        "country": str(country),
+        "season": int((season_obj.get("year") if isinstance(season_obj, dict) else None) or _ci_get(raw, "Year", "year") or datetime.now(timezone.utc).year),
+        "home_team_id": int(home_team_id),
+        "home_team": str(home_team),
+        "away_team_id": int(away_team_id),
+        "away_team": str(away_team),
         "kickoff_at": kickoff,
         "status": status,
-        "referee": str(raw.get("referee") or ""),
+        "referee": str(_ci_get(raw, "referee", "Referee") or ""),
         "home_goals": int(h_goals) if h_goals is not None else None,
         "away_goals": int(a_goals) if a_goals is not None else None,
+        "home_glicko": _to_float(_ci_get(raw, "GlickoRatingHome", "glickoRatingHome")),
+        "away_glicko": _to_float(_ci_get(raw, "GlickoRatingAway", "glickoRatingAway")),
+        "home_xg_avg": _to_float(_ci_get(raw, "GlickoXgHome", "ExpectedGoalsHome", "glickoXgHome")),
+        "away_xg_avg": _to_float(_ci_get(raw, "GlickoXgAway", "ExpectedGoalsAway", "glickoXgAway")),
+        "inline_odds": inline_odds,
     }

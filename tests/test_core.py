@@ -89,7 +89,40 @@ def test_auth_and_clv() -> None:
     assert compute_clv_pct(2.10, 2.00) == 5.0
 
 
+
+
+def test_sstats_query_parser() -> None:
+    from collectors.sstats import parse_sstats_game
+    sample = {
+        "Id": 998877,
+        "Date": "2026-12-16T19:45:00Z",
+        "LeagueId": 39,
+        "LeagueName": "Premier League",
+        "CountryName": "England",
+        "Year": 2026,
+        "Status": 0,
+        "HomeTeamId": 10,
+        "HomeTeamName": "Arsenal",
+        "AwayTeamId": 20,
+        "AwayTeamName": "Liverpool",
+        "Winner1": 2.25,
+        "WinnerX": 3.40,
+        "Winner2": 3.10,
+        "GlickoRatingHome": 1710.0,
+        "GlickoRatingAway": 1695.0,
+        "GlickoXgHome": 1.65,
+        "GlickoXgAway": 1.42,
+    }
+    parsed = parse_sstats_game(sample)
+    assert parsed is not None
+    assert parsed["external_id"] == 998877
+    assert parsed["home_team"] == "Arsenal"
+    assert parsed["home_glicko"] == 1710.0
+    assert parsed["inline_odds"]["1X2"]["HOME"] == 2.25
+
+
 if __name__ == "__main__":
+    test_sstats_query_parser()
     test_math_engine()
     test_truth_hash_chain_and_tamper_detection()
     test_walk_forward_backtest()
