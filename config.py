@@ -1,0 +1,65 @@
+from pathlib import Path
+from typing import Literal
+import yaml
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Access & web
+    access_mode: Literal["CLOSED_BETA", "PUBLIC"] = "CLOSED_BETA"
+    app_host: str = "0.0.0.0"
+    app_port: int = 8090
+    secret_key: str = "trueline-dev-secret-change-in-prod"
+    admin_email: str = "admin@trueline.local"
+    admin_password: str = "change_me_admin_pass"
+
+    # Database
+    database_url: str = "sqlite+aiosqlite:///./data/trueline.db"
+
+    # SStats.net API
+    sstats_api_key: str = ""
+    sstats_base_url: str = "https://api.sstats.net"
+    sstats_rate_limit_per_min: int = 25
+
+    # Worker intervals
+    sync_matches_interval_sec: int = 1800
+    sync_odds_interval_sec: int = 600
+    settle_interval_sec: int = 900
+
+    # Math engine & risk thresholds
+    min_ev_pct: float = 4.0
+    min_odds: float = 1.35
+    max_odds: float = 5.50
+    steam_drop_threshold_pct: float = 6.0
+    kelly_fraction: float = 0.25
+    max_stake_pct: float = 0.03
+
+    # AI Scout (Shadow C)
+    ai_scout_enabled: bool = False
+    llm_api_key: str = ""
+    llm_base_url: str = "https://api.aitunnel.ru/v1/"
+    llm_fast_model: str = "deepseek-chat"
+    llm_smart_model: str = "deepseek-chat"
+    llm_max_tokens_day: int = 20000
+
+    # Telegram Notary
+    tg_notary_enabled: bool = False
+    tg_bot_token: str = ""
+    tg_notary_chat_id: str = ""
+
+    leagues_config_path: str = "leagues.yaml"
+
+    def load_leagues_config(self) -> dict:
+        p = Path(self.leagues_config_path)
+        if not p.exists():
+            return {"leagues": [], "data_quality": {"min_matches_played": 5}, "sports_rss": []}
+        return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+
+
+settings = Settings()

@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TrueLine Analytics — Терминал</title>
+  <style>
+    :root { --bg:#0a0e16; --panel:#111826; --card:#151e30; --border:#24324c; --text:#e8eef8; --muted:#8fa3c0; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; justify-content:space-between; align-items:center; padding:14px 22px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; gap:12px; }
+    .brand { font-weight:800; font-size:18px; letter-spacing:-0.02em; display:flex; align-items:center; gap:10px; }
+    .badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700; border:1px solid var(--border); background:#0c1320; color:var(--muted); }
+    .badge.ok { color:var(--ok); border-color:rgba(34,197,94,.4); background:rgba(34,197,94,.1); }
+    .badge.warn { color:var(--warn); border-color:rgba(245,158,11,.4); background:rgba(245,158,11,.1); }
+    .badge.err { color:var(--err); border-color:rgba(239,68,68,.4); background:rgba(239,68,68,.1); }
+    .badge.info { color:var(--accent); border-color:rgba(56,189,248,.4); background:rgba(56,189,248,.1); }
+    nav { display:flex; gap:8px; padding:12px 22px; background:#0d1320; border-bottom:1px solid var(--border); overflow-x:auto; }
+    .tab { padding:8px 14px; border-radius:10px; border:1px solid transparent; background:transparent; color:var(--muted); font-weight:600; cursor:pointer; white-space:nowrap; }
+    .tab.active { background:rgba(56,189,248,.14); color:var(--text); border-color:rgba(56,189,248,.4); }
+    main { max-width:1380px; margin:0 auto; padding:20px; }
+    .hidden { display:none !important; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:16px; }
+    .card-hdr { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; }
+    .card-title { font-weight:700; font-size:16px; }
+    .grid-3 { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
+    .grid-2 { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
+    @media (max-width:920px){ .grid-3,.grid-2 { grid-template-columns:1fr; } }
+    .filters { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+    label.f { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--muted); }
+    input, select { padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:#0b101b; color:var(--text); font-size:13px; }
+    .btn { padding:8px 14px; border-radius:8px; border:1px solid var(--border); background:#18243a; color:var(--text); font-weight:600; cursor:pointer; font-size:13px; }
+    .btn-primary { background:var(--accent); color:#04111d; border-color:var(--accent); }
+    .table-wrap { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:9px 10px; border-bottom:1px solid #1e2a40; white-space:nowrap; }
+    th { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:0.04em; }
+    .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .kpi-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-top:10px; }
+    .kpi { background:#0d1422; border:1px solid #1e2b42; border-radius:10px; padding:10px; }
+    .kpi-lbl { font-size:11px; color:var(--muted); }
+    .kpi-val { font-size:18px; font-weight:700; margin-top:3px; }
+    .bar-bg { width:100%; height:8px; background:#0b111d; border-radius:4px; overflow:hidden; margin-top:4px; }
+    .bar-fill { height:100%; background:var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>TrueLine Analytics</span>
+      <span id="hdr-mode" class="badge info">...</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span id="hdr-user" class="badge">...</span>
+      <form method="post" action="/auth/logout" style="margin:0;"><button class="btn" type="submit">Выход</button></form>
+    </div>
+  </header>
+
+  <nav>
+    <button id="tab-screener" class="tab active" onclick="switchTab('screener')">Скринер матчей</button>
+    <button id="tab-steam" class="tab" onclick="switchTab('steam')">Радар прогрузов и Валуев</button>
+    <button id="tab-truth" class="tab" onclick="switchTab('truth')">Лаборатория правдивости (Truth Audit)</button>
+    <button id="tab-admin" class="tab hidden" onclick="switchTab('admin')">Админ и Диагностика</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: SCREENER -->
+    <section id="view-screener">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">Фильтры и пресеты (BIKBOT + FootyStats)</div>
+          <a class="btn" href="/api/screener/export.csv">Скачать матч-лист CSV/Excel</a>
+        </div>
+        <div class="filters">
+          <label class="f">Окно старта
+            <select id="f-hours" onchange="loadScreener()">
+              <option value="6">Ближайшие 6ч</option>
+              <option value="24">24 часа</option>
+              <option value="48" selected>48 часов</option>
+              <option value="168">7 дней</option>
+            </select>
+          </label>
+          <label class="f">Подборка
+            <select id="f-preset" onchange="loadScreener()">
+              <option value="all">Все матчи</option>
+              <option value="value">Валуи (EV &ge; порога)</option>
+              <option value="high_btts">Высокий ОЗ (&ge; 58%)</option>
+              <option value="high_over25">Высокий ТБ 2.5 (&ge; 58%)</option>
+              <option value="home_edge">Перевес хозяев (&ge; 55%)</option>
+            </select>
+          </label>
+          <label class="f">База расчёта
+            <select id="f-split" onchange="loadScreener()">
+              <option value="home_away">Хозяева дома / Гости в гостях</option>
+              <option value="all">Все матчи сезона</option>
+            </select>
+          </label>
+          <label class="f">Мин. EV%
+            <input id="f-ev" type="number" step="0.5" value="0" style="width:90px;" onchange="loadScreener()" />
+          </label>
+          <label class="f">Лига
+            <input id="f-league" type="text" placeholder="Premier League..." oninput="loadScreener()" />
+          </label>
+          <button class="btn btn-primary" onclick="loadScreener()">Применить</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">Матчи и расчёт справедливых вероятностей</div>
+          <span id="screener-cnt" class="badge">0</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Старт (UTC)</th><th>Лига</th><th>Матч</th><th>&lambda; xG (Д/Г)</th>
+                <th>П1 / Х / П2 (%)</th><th>ТБ 2.5%</th><th>ОЗ%</th><th>Лучший Валуй</th><th>Травмы</th>
+              </tr>
+            </thead>
+            <tbody id="screener-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: STEAM RADAR -->
+    <section id="view-steam" class="hidden">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">Активные теневые сигналы, валуи и прогрузы линии</div>
+          <button class="btn" onclick="loadSteam()">Обновить</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Портфель</th><th>Матч</th><th>Рынок</th><th>Кэф</th><th>Модель</th>
+                <th>EV%</th><th>Прогруз</th><th>Келли</th><th>ИИ</th><th>SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="steam-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TRUTH LAB -->
+    <section id="view-truth" class="hidden">
+      <div class="card">
+        <div class="card-hdr">
+          <div>
+            <div class="card-title">Proof-of-Truth: проверка честности и A/B-эксперимент</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">Целостность SHA-256 цепочки + сравнение Brier Score, CLV, Flat Yield и p-value</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <span id="chain-badge" class="badge">Проверка цепи...</span>
+            <button class="btn btn-primary" onclick="runDemoBacktest()">Запустить Walk-Forward бэктест (306 матчей)</button>
+            <button class="btn" onclick="loadTruth()">Обновить аудит</button>
+          </div>
+        </div>
+        <div id="portfolios-grid" class="grid-3"></div>
+      </div>
+
+      <div id="backtest-card" class="card hidden">
+        <div class="card-hdr">
+          <div class="card-title">Результат Walk-Forward бэктеста (Zero-Leakage)</div>
+          <span id="bt-status" class="badge info"></span>
+        </div>
+        <div id="bt-summary" class="grid-2"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr"><div class="card-title">Неизменяемый журнал прогнозов (последние 40)</div></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th><th>Портфель</th><th>Матч</th><th>Выбор</th><th>Кэф</th>
+                <th>Модель</th><th>CLV%</th><th>Статус</th><th>PnL (u)</th><th>SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="ledger-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ADMIN -->
+    <section id="view-admin" class="hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-hdr"><div class="card-title">Шлюз доступа и инвайты</div></div>
+          <div style="display:flex;gap:8px;margin-bottom:14px;">
+            <button class="btn" onclick="setMode('CLOSED_BETA')">Включить CLOSED_BETA</button>
+            <button class="btn btn-primary" onclick="setMode('PUBLIC')">Открыть PUBLIC</button>
+            <button class="btn" onclick="syncNow(this)">Синхронизировать SStats сейчас</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:12px;">
+            <button class="btn" onclick="createInvite()">+ Сгенерировать инвайт-код (BETA)</button>
+          </div>
+          <div id="invites-list" class="mono" style="font-size:12px;color:var(--muted);"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title">Диагностика сервисов (Health Check)</div>
+            <button class="btn" onclick="runHealth()">Проверить все сервисы</button>
+          </div>
+          <div id="health-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    async function api(url, opts={}){
+      const r = await fetch(url, opts);
+      if(r.status === 401){ location.reload(); return null; }
+      return await r.json();
+    }
+
+    function switchTab(name){
+      ['screener','steam','truth','admin'].forEach(t=>{
+        document.getElementById('view-'+t).classList.toggle('hidden', t!==name);
+        document.getElementById('tab-'+t).classList.toggle('active', t===name);
+      });
+      if(name==='screener') loadScreener();
+      if(name==='steam') loadSteam();
+      if(name==='truth') loadTruth();
+      if(name==='admin') { loadInvites(); runHealth(); }
+    }
+
+    async function init(){
+      const me = await api('/api/me');
+      if(!me) return;
+      document.getElementById('hdr-user').textContent = `${me.user.email} (${me.user.role})`;
+      document.getElementById('hdr-mode').textContent = me.access_mode;
+      if(me.user.role === 'ADMIN') document.getElementById('tab-admin').classList.remove('hidden');
+      loadScreener();
+    }
+
+    async function loadScreener(){
+      const hours = document.getElementById('f-hours').value;
+      const preset = document.getElementById('f-preset').value;
+      const split = document.getElementById('f-split').value;
+      const ev = document.getElementById('f-ev').value || 0;
+      const league = encodeURIComponent(document.getElementById('f-league').value || '');
+      const data = await api(`/api/screener?hours=${hours}&preset=${preset}&split_mode=${split}&min_ev=${ev}&league=${league}`);
+      if(!data) return;
+      document.getElementById('screener-cnt').textContent = `${data.count} матчей`;
+      const tbody = document.getElementById('screener-body');
+      if(!data.matches.length){
+        tbody.innerHTML = '<tr><td colspan="9" style="color:var(--muted);text-align:center;padding:24px;">Нет матчей по фильтру. В админке нажмите «Синхронизировать SStats сейчас» или проверьте SSTATS_API_KEY.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.matches.map(m=>{
+        const s = m.best_signal;
+        const sigHtml = s ? `<span class="badge ok">${s.market}:${s.selection} @${s.odds} (EV +${s.ev_pct}%)</span>` : '<span class="badge">—</span>';
+        return `<tr>
+          <td class="mono">${m.kickoff_at.slice(5,16).replace('T',' ')}</td>
+          <td>${m.league}</td>
+          <td><b>${m.home_team}</b> — ${m.away_team}</td>
+          <td class="mono">${m.lambda_home.toFixed(2)} / ${m.lambda_away.toFixed(2)}</td>
+          <td class="mono">${m.p_home} / ${m.p_draw} / ${m.p_away}</td>
+          <td class="mono">${m.p_over_25}%</td>
+          <td class="mono">${m.p_btts_yes}%</td>
+          <td>${sigHtml}</td>
+          <td class="mono">${m.injuries_count}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function loadSteam(){
+      const data = await api('/api/radar/steam');
+      if(!data) return;
+      const tbody = document.getElementById('steam-body');
+      if(!data.signals.length){
+        tbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:24px;">Пока нет активных предматчевых сигналов.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.signals.map(s=>`<tr>
+        <td><span class="badge info">${s.portfolio}</span></td>
+        <td><b>${s.match_label}</b><div style="font-size:11px;color:var(--muted)">${s.league}</div></td>
+        <td class="mono">${s.market} → ${s.selection}</td>
+        <td class="mono">${s.odds}</td>
+        <td class="mono">${s.model_prob_pct}%</td>
+        <td class="mono" style="color:var(--ok);">+${s.ev_pct}%</td>
+        <td class="mono">${s.steam_drop_pct > 0 ? '▼ '+s.steam_drop_pct+'%' : s.steam_drop_pct+'%'}</td>
+        <td class="mono">${s.kelly_pct}%</td>
+        <td><span class="badge">${s.ai_verdict}</span></td>
+        <td class="mono" style="font-size:11px;">${s.hash_short}</td>
+      </tr>`).join('');
+    }
+
+    function renderPortfolioCard(title, sub, r){
+      const stCls = r.trust_status === 'VERIFIED' ? 'ok' : (r.trust_status === 'FAILED' ? 'err' : 'warn');
+      return `<div class="card" style="margin:0;background:#0f1625;">
+        <div class="card-hdr" style="margin-bottom:6px;">
+          <div><b>${title}</b><div style="font-size:11px;color:var(--muted)">${sub}</div></div>
+          <span class="badge ${stCls}">${r.trust_status}</span>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-lbl">Расчётов / Ожидают</div><div class="kpi-val mono">${r.settled_count} / ${r.pending_count}</div></div>
+          <div class="kpi"><div class="kpi-lbl">Flat Yield / PnL</div><div class="kpi-val mono">${r.flat_yield_pct}% (${r.flat_profit_units}u)</div></div>
+          <div class="kpi"><div class="kpi-lbl">Brier (Модель vs БК)</div><div class="kpi-val mono" style="font-size:14px;">${r.brier_model ?? '—'} vs ${r.brier_bookie ?? '—'}</div></div>
+          <div class="kpi"><div class="kpi-lbl">Ср. CLV / p-value</div><div class="kpi-val mono" style="font-size:14px;">${r.avg_clv_pct !== null ? r.avg_clv_pct+'%' : '—'} / ${r.p_value ?? '—'}</div></div>
+        </div>
+      </div>`;
+    }
+
+    async function loadTruth(){
+      const data = await api('/api/truth/audit');
+      if(!data) return;
+      const ch = data.chain_integrity;
+      const badge = document.getElementById('chain-badge');
+      badge.className = 'badge ' + (ch.is_valid ? 'ok' : 'err');
+      badge.textContent = ch.is_valid ? `SHA-256 Цепь валидна (${ch.total_records} зап.)` : `НАРУШЕНИЕ ЦЕПИ: ${ch.broken_ids.join(',')}`;
+
+      const p = data.portfolios;
+      document.getElementById('portfolios-grid').innerHTML =
+        renderPortfolioCard('Shadow A — Математика', 'Пуассон + xG + Glicko-2 (0 токенов)', p.SHADOW_A) +
+        renderPortfolioCard('Shadow B — +Линия', 'Фильтр движения кэфов / прогрузов', p.SHADOW_B) +
+        renderPortfolioCard('Shadow C — +AI Scout', 'Проверка травм и мотивации через LLM', p.SHADOW_C);
+
+      const lb = document.getElementById('ledger-body');
+      if(!data.recent_ledger.length){
+        lb.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:20px;">Журнал пока пуст. Запустите синхронизацию или демо Walk-Forward бэктест выше.</td></tr>';
+        return;
+      }
+      lb.innerHTML = data.recent_ledger.map(r=>`<tr>
+        <td class="mono">${r.id}</td>
+        <td><span class="badge info">${r.portfolio}</span></td>
+        <td>${r.match_label}</td>
+        <td class="mono">${r.market}:${r.selection}</td>
+        <td class="mono">${r.odds_at_signal}</td>
+        <td class="mono">${(r.model_prob*100).toFixed(1)}%</td>
+        <td class="mono">${r.clv_pct !== null ? r.clv_pct+'%' : '—'}</td>
+        <td><span class="badge ${r.status==='WON'?'ok':(r.status==='LOST'?'err':'warn')}">${r.status}</span></td>
+        <td class="mono">${r.flat_pnl !== null ? r.flat_pnl.toFixed(2) : '—'}</td>
+        <td class="mono" style="font-size:11px;">${r.record_hash.slice(0,12)}</td>
+      </tr>`).join('');
+    }
+
+    async function runDemoBacktest(){
+      const res = await api('/api/truth/backtest/demo?min_ev=4.0', {method:'POST'});
+      if(!res) return;
+      const r = res.report;
+      document.getElementById('backtest-card').classList.remove('hidden');
+      document.getElementById('bt-status').textContent = `Матчей: ${res.total_matches_input} | Ставок: ${r.settled_count} | ${r.trust_status}`;
+      const bucketsHtml = (r.calibration_buckets || []).map(b=>`
+        <div style="margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;">
+            <span>Корзина ${b.range} (n=${b.count})</span>
+            <span class="mono">Прогноз ${b.predicted_pct}% → Факт <b>${b.actual_pct}%</b> (${b.diff_pct>0?'+':''}${b.diff_pct}%)</span>
+          </div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${Math.min(100,b.actual_pct)}%"></div></div>
+        </div>
+      `).join('');
+      document.getElementById('bt-summary').innerHTML =
+        renderPortfolioCard('Walk-Forward (Zero-Leakage)', `Синтетический сезон (${res.matches_evaluated} матчей после прогрева)`, r) +
+        `<div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Калибровка вероятностей (Reliability Curve)</div>${bucketsHtml || 'Мало данных'}</div>`;
+    }
+
+    async function setMode(mode){
+      const res = await api('/api/admin/access-mode', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({mode})
+      });
+      if(res) document.getElementById('hdr-mode').textContent = res.access_mode;
+    }
+
+    async function createInvite(){
+      await api('/api/admin/invites', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({role:'BETA', max_uses:1})
+      });
+      loadInvites();
+    }
+
+    async function loadInvites(){
+      const res = await api('/api/admin/invites');
+      if(!res) return;
+      document.getElementById('invites-list').innerHTML = res.invites.map(i=>
+        `<div style="padding:5px 0;border-bottom:1px solid #1e2a40;"><b>${i.code}</b> | ${i.role} | исп. ${i.uses}</div>`
+      ).join('') || 'Инвайтов пока нет';
+    }
+
+    async function syncNow(btn){
+      btn.disabled = true; btn.textContent = 'Синхронизация...';
+      try {
+        const res = await api('/api/admin/sync-now', {method:'POST'});
+        alert('Готово: ' + JSON.stringify(res));
+      } finally {
+        btn.disabled = false; btn.textContent = 'Синхронизировать SStats сейчас';
+      }
+    }
+
+    async function runHealth(){
+      const res = await api('/api/admin/health-check');
+      if(!res) return;
+      document.getElementById('health-list').innerHTML = res.checks.map(c=>`
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1e2a40;">
+          <div><b>${c.service}</b><div style="font-size:12px;color:var(--muted)">${c.details}</div></div>
+          <span class="badge ${c.status==='OK'?'ok':(c.status==='FAIL'?'err':'warn')}">${c.status} (${c.latency_ms}ms)</span>
+        </div>
+      `).join('');
+    }
+
+    init();
+  </script>
+</body>
+</html>

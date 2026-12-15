@@ -1,0 +1,383 @@
+import json
+from datetime import datetime, timedelta, timezone
+import aiohttp
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from collectors.sstats import SStatsClient, parse_sstats_game
+from config import settings
+from core.ai_scout import AIScout
+from core.math_engine import (
+    compute_match_probabilities,
+    estimate_expected_goals,
+    find_value_opportunities,
+    remove_vig,
+)
+from core.notary import TelegramNotary
+from core.truth_engine import compute_clv_pct, compute_prediction_hash, evaluate_outcome
+from db.models import Match, OddsSnapshot, ShadowPrediction
+
+
+class AnalyticsPipeline:
+    """Единый фоновый конвейер: сбор матчей, прогрузы, расчёт Shadow A/B/C и авторасчёт исходов."""
+
+    def __init__(self, session: aiohttp.ClientSession):
+        self.http = session
+        self.sstats = SStatsClient(session)
+        self.scout = AIScout()
+        self.notary = TelegramNotary()
+
+    async def sync_upcoming_matches(self, db: AsyncSession) -> dict:
+        cfg = settings.load_leagues_config()
+        leagues = [l for l in cfg.get("leagues", []) if l.get("enabled")]
+        now = datetime.now(timezone.utc)
+        from_str = (now - timedelta(hours=6)).strftime("%Y-%m-%d")
+        to_str = (now + timedelta(days=2)).strftime("%Y-%m-%d")
+
+        synced = 0
+        for lg in leagues:
+            lid = lg.get("sstats_id")
+            games = await self.sstats.get_games_list(
+                league_id=lid, from_date=from_str, to_date=to_str, limit=40
+            )
+            for raw in games:
+                parsed = parse_sstats_game(raw)
+                if not parsed:
+                    continue
+
+                res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
+                match = res.scalar_one_or_none()
+                if not match:
+                    match = Match(**parsed)
+                    db.add(match)
+                    await db.flush()
+                else:
+                    match.status = parsed["status"]
+                    match.kickoff_at = parsed["kickoff_at"]
+                    match.home_goals = parsed["home_goals"]
+                    match.away_goals = parsed["away_goals"]
+                    if parsed["referee"]:
+                        match.referee = parsed["referee"]
+
+                # Подгружаем Glicko-2 / xG, если матч предстоящий и ещё не обогащён
+                if match.status == "SCHEDULED" and match.home_glicko is None:
+                    glicko = await self.sstats.get_game_glicko(match.external_id)
+                    if isinstance(glicko, dict):
+                        match.home_glicko = _safe_float(glicko.get("homeRating") or glicko.get("homeGlicko"))
+                        match.away_glicko = _safe_float(glicko.get("awayRating") or glicko.get("awayGlicko"))
+                        match.home_xg_avg = _safe_float(glicko.get("homeXg") or glicko.get("homeExpectedGoals"))
+                        match.away_xg_avg = _safe_float(glicko.get("awayXg") or glicko.get("awayExpectedGoals"))
+
+                    injuries = await self.sstats.get_game_injuries(match.external_id)
+                    if injuries:
+                        match.injuries_json = json.dumps(injuries[:15], ensure_ascii=False)
+
+                synced += 1
+        await db.commit()
+        return {"synced_matches": synced, "leagues_checked": len(leagues)}
+
+    async def sync_odds_and_generate_predictions(self, db: AsyncSession) -> dict:
+        now = datetime.now(timezone.utc)
+        horizon = now + timedelta(hours=36)
+
+        res = await db.execute(
+            select(Match).where(
+                Match.status == "SCHEDULED",
+                Match.kickoff_at >= now,
+                Match.kickoff_at <= horizon,
+            )
+        )
+        matches = res.scalars().all()
+        snapshots_saved = 0
+        predictions_created = 0
+
+        for m in matches:
+            odds_map = await self.sstats.get_game_odds(m.external_id)
+            if not odds_map:
+                continue
+
+            is_closing_window = (m.kickoff_at - now).total_seconds() <= 900  # <= 15 мин до старта
+            for market, sels in odds_map.items():
+                for sel, val in sels.items():
+                    db.add(
+                        OddsSnapshot(
+                            match_id=m.id,
+                            bookmaker="sstats_avg",
+                            market=market,
+                            selection=sel,
+                            odds=val,
+                            is_closing=is_closing_window,
+                        )
+                    )
+                    snapshots_saved += 1
+
+            await db.flush()
+
+            # Пересчёт математической модели
+            lam_h, lam_a = estimate_expected_goals(
+                home_xg=m.home_xg_avg,
+                home_xga=m.home_xga_avg,
+                away_xg=m.away_xg_avg,
+                away_xga=m.away_xga_avg,
+                home_glicko=m.home_glicko,
+                away_glicko=m.away_glicko,
+            )
+            probs = compute_match_probabilities(lam_h, lam_a)
+            opps = find_value_opportunities(probs, odds_map)
+            m.model_json = json.dumps(
+                {
+                    "lambda_home": probs.lambda_home,
+                    "lambda_away": probs.lambda_away,
+                    "p_home": probs.p_home,
+                    "p_draw": probs.p_draw,
+                    "p_away": probs.p_away,
+                    "p_over_25": probs.p_over_25,
+                    "p_btts_yes": probs.p_btts_yes,
+                    "top_scores": probs.top_scores,
+                    "odds": odds_map,
+                },
+                ensure_ascii=False,
+            )
+
+            # Если до матча <= 15 мин — фиксируем Closing Line для расчёта CLV
+            if is_closing_window:
+                await self._update_closing_lines(db, m.id, odds_map)
+                continue
+
+            if not opps:
+                continue
+
+            best = opps[0]
+            steam_drop = await self._calc_steam_drop_pct(db, m.id, best.market, best.selection, best.bookie_odds)
+
+            # 1) SHADOW_A: Чистая математика (0 токенов)
+            created_a = await self._record_shadow_prediction(
+                db=db,
+                match=m,
+                portfolio="SHADOW_A",
+                opp=best,
+                steam_drop=steam_drop,
+                ai_verdict="N/A",
+                reasoning=f"Пуассон/xG/Glicko-2: честный кэф {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%)",
+            )
+            if created_a:
+                predictions_created += 1
+
+            # 2) SHADOW_B: Математика + отсутствие отката линии против нас (или наличие прогруза)
+            if steam_drop >= -2.5:
+                created_b = await self._record_shadow_prediction(
+                    db=db,
+                    match=m,
+                    portfolio="SHADOW_B",
+                    opp=best,
+                    steam_drop=steam_drop,
+                    ai_verdict="N/A",
+                    reasoning=f"Математика + тренд линии ({steam_drop:+.1f}%): EV +{best.ev_pct}%",
+                )
+                if created_b:
+                    predictions_created += 1
+
+            # 3) SHADOW_C: Математика + Линия + ИИ-фильтр травм/контекста
+            if self.scout.enabled and steam_drop >= -2.5:
+                exists_c = await self._prediction_exists(db, m.id, "SHADOW_C", best.market, best.selection)
+                if not exists_c:
+                    injuries = json.loads(m.injuries_json or "[]")
+                    ai_res = await self.scout.review_signal(
+                        match_label=f"{m.home_team} — {m.away_team}",
+                        league=m.league_name,
+                        market=best.market,
+                        selection=best.selection,
+                        model_prob=best.model_prob,
+                        odds=best.bookie_odds,
+                        ev_pct=best.ev_pct,
+                        steam_drop_pct=steam_drop,
+                        injuries=injuries,
+                        recent_news=[],
+                    )
+                    if ai_res["verdict"] == "BET":
+                        created_c = await self._record_shadow_prediction(
+                            db=db,
+                            match=m,
+                            portfolio="SHADOW_C",
+                            opp=best,
+                            steam_drop=steam_drop,
+                            ai_verdict="BET",
+                            reasoning=f"AI-Scout: {ai_res['reasoning']}",
+                        )
+                        if created_c:
+                            predictions_created += 1
+
+        await db.commit()
+        return {"snapshots_saved": snapshots_saved, "predictions_created": predictions_created}
+
+    async def settle_finished_matches(self, db: AsyncSession) -> dict:
+        res = await db.execute(select(ShadowPrediction).where(ShadowPrediction.status == "PENDING"))
+        pending = res.scalars().all()
+        settled_cnt = 0
+
+        for pred in pending:
+            m_res = await db.execute(select(Match).where(Match.id == pred.match_id))
+            match = m_res.scalar_one_or_none()
+            if not match:
+                continue
+
+            # Если время матча прошло более 2.5 часов, запрашиваем итог у API
+            now = datetime.now(timezone.utc)
+            if match.status != "FINISHED" and match.kickoff_at < now - timedelta(hours=2, minutes=30):
+                detail = await self.sstats.get_game_details(match.external_id)
+                if detail:
+                    parsed = parse_sstats_game(detail)
+                    if parsed and parsed["status"] == "FINISHED":
+                        match.status = "FINISHED"
+                        match.home_goals = parsed["home_goals"]
+                        match.away_goals = parsed["away_goals"]
+
+            if match.status == "FINISHED" and match.home_goals is not None and match.away_goals is not None:
+                outcome = evaluate_outcome(pred.market, pred.selection, match.home_goals, match.away_goals)
+                if outcome is not None:
+                    pred.outcome = outcome
+                    pred.status = "WON" if outcome == 1 else "LOST"
+                    pred.flat_pnl = round((pred.odds_at_signal - 1.0) if outcome == 1 else -1.0, 4)
+                    settled_cnt += 1
+
+        await db.commit()
+        return {"settled_predictions": settled_cnt}
+
+    async def _calc_steam_drop_pct(
+        self, db: AsyncSession, match_id: int, market: str, selection: str, current_odds: float
+    ) -> float:
+        res = await db.execute(
+            select(OddsSnapshot)
+            .where(
+                OddsSnapshot.match_id == match_id,
+                OddsSnapshot.market == market,
+                OddsSnapshot.selection == selection,
+            )
+            .order_by(OddsSnapshot.captured_at.asc())
+            .limit(1)
+        )
+        first = res.scalar_one_or_none()
+        if not first or first.odds <= 1.0:
+            return 0.0
+        # Положительный % означает падение коэффициента (прогруз на наш исход)
+        return round(((first.odds - current_odds) / first.odds) * 100.0, 2)
+
+    async def _update_closing_lines(
+        self, db: AsyncSession, match_id: int, odds_map: dict[str, dict[str, float]]
+    ) -> None:
+        res = await db.execute(
+            select(ShadowPrediction).where(
+                ShadowPrediction.match_id == match_id,
+                ShadowPrediction.status == "PENDING",
+            )
+        )
+        preds = res.scalars().all()
+        for p in preds:
+            m_odds = odds_map.get(p.market)
+            if not m_odds or p.selection not in m_odds:
+                continue
+            novig, _ = remove_vig(m_odds)
+            if p.selection not in novig:
+                continue
+            close_raw = m_odds[p.selection]
+            close_nv_odds = round(1.0 / max(novig[p.selection], 1e-6), 4)
+            p.closing_odds = close_raw
+            p.closing_novig_odds = close_nv_odds
+            p.clv_pct = compute_clv_pct(p.odds_at_signal, close_nv_odds)
+
+    async def _prediction_exists(
+        self, db: AsyncSession, match_id: int, portfolio: str, market: str, selection: str
+    ) -> bool:
+        res = await db.execute(
+            select(ShadowPrediction.id).where(
+                ShadowPrediction.match_id == match_id,
+                ShadowPrediction.portfolio == portfolio,
+                ShadowPrediction.market == market,
+                ShadowPrediction.selection == selection,
+            )
+        )
+        return res.scalar_one_or_none() is not None
+
+    async def _record_shadow_prediction(
+        self,
+        db: AsyncSession,
+        match: Match,
+        portfolio: str,
+        opp,
+        steam_drop: float,
+        ai_verdict: str,
+        reasoning: str,
+    ) -> bool:
+        if await self._prediction_exists(db, match.id, portfolio, opp.market, opp.selection):
+            return False
+
+        now = datetime.now(timezone.utc)
+        if now >= match.kickoff_at:
+            return False  # Античит: запрещено писать прогноз после стартового свистка
+
+        last_res = await db.execute(
+            select(ShadowPrediction.record_hash).order_by(desc(ShadowPrediction.id)).limit(1)
+        )
+        prev_hash = last_res.scalar_one_or_none() or "GENESIS"
+
+        kickoff_iso = match.kickoff_at.isoformat()
+        created_iso = now.isoformat()
+        rec_hash = compute_prediction_hash(
+            prev_hash=prev_hash,
+            external_match_id=match.external_id,
+            portfolio=portfolio,
+            market=opp.market,
+            selection=opp.selection,
+            model_prob=opp.model_prob,
+            odds_at_signal=opp.bookie_odds,
+            kickoff_iso=kickoff_iso,
+            created_iso=created_iso,
+        )
+
+        match_label = f"{match.home_team} — {match.away_team}"
+        notary_id = await self.notary.publish_prediction(
+            session=self.http,
+            portfolio=portfolio,
+            match_label=match_label,
+            league=match.league_name,
+            market=opp.market,
+            selection=opp.selection,
+            model_prob=opp.model_prob,
+            odds=opp.bookie_odds,
+            ev_pct=opp.ev_pct,
+            kickoff_utc=kickoff_iso[:16].replace("T", " "),
+            record_hash=rec_hash,
+        )
+
+        db.add(
+            ShadowPrediction(
+                match_id=match.id,
+                external_match_id=match.external_id,
+                league_name=match.league_name,
+                match_label=match_label,
+                kickoff_at=match.kickoff_at,
+                portfolio=portfolio,
+                market=opp.market,
+                selection=opp.selection,
+                model_prob=opp.model_prob,
+                bookie_novig_prob=opp.bookie_novig_prob,
+                odds_at_signal=opp.bookie_odds,
+                ev_pct=opp.ev_pct,
+                kelly_stake_pct=opp.kelly_stake_pct,
+                steam_drop_pct=steam_drop,
+                ai_verdict=ai_verdict,
+                reasoning=reasoning,
+                created_at=now,
+                prev_hash=prev_hash,
+                record_hash=rec_hash,
+                notary_message_id=notary_id,
+            )
+        )
+        await db.flush()
+        return True
+
+
+def _safe_float(val) -> float | None:
+    try:
+        return float(val) if val is not None else None
+    except (TypeError, ValueError):
+        return None

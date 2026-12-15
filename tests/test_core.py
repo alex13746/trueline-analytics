@@ -1,0 +1,97 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from core.security import create_session_token, decode_session_token, hash_password, verify_password
+from core.backtester import generate_synthetic_season, run_walk_forward_backtest
+from core.math_engine import (
+    compute_match_probabilities,
+    estimate_expected_goals,
+    find_value_opportunities,
+    remove_vig,
+)
+from core.truth_engine import (
+    compute_clv_pct,
+    compute_prediction_hash,
+    evaluate_portfolio_truth,
+    verify_hash_chain,
+)
+
+
+def test_math_engine() -> None:
+    lam_h, lam_a = estimate_expected_goals(
+        home_xg=1.9, home_xga=0.9, away_xg=1.1, away_xga=1.5, home_glicko=1680, away_glicko=1490
+    )
+    assert lam_h > lam_a
+    probs = compute_match_probabilities(lam_h, lam_a)
+    assert abs((probs.p_home + probs.p_draw + probs.p_away) - 1.0) < 1e-4
+    assert abs((probs.p_over_25 + probs.p_under_25) - 1.0) < 1e-4
+    assert abs((probs.p_btts_yes + probs.p_btts_no) - 1.0) < 1e-4
+
+    novig, margin = remove_vig({"HOME": 1.90, "DRAW": 3.50, "AWAY": 4.20})
+    assert abs(sum(novig.values()) - 1.0) < 1e-6
+    assert margin > 0
+
+    opps = find_value_opportunities(
+        probs,
+        {"1X2": {"HOME": 2.30, "DRAW": 3.50, "AWAY": 3.40}},
+        min_ev_pct=4.0,
+    )
+    assert len(opps) >= 1 and opps[0].selection == "HOME" and opps[0].ev_pct >= 4.0
+
+
+def test_truth_hash_chain_and_tamper_detection() -> None:
+    now = datetime.now(timezone.utc)
+    ko = (now + timedelta(hours=3)).isoformat()
+    cr = now.isoformat()
+
+    h1 = compute_prediction_hash("GENESIS", 101, "SHADOW_A", "1X2", "HOME", 0.58, 1.95, ko, cr)
+    h2 = compute_prediction_hash(h1, 102, "SHADOW_A", "OU_2_5", "OVER", 0.61, 1.85, ko, cr)
+
+    records = [
+        {
+            "id": 1, "external_match_id": 101, "portfolio": "SHADOW_A", "market": "1X2",
+            "selection": "HOME", "model_prob": 0.58, "odds_at_signal": 1.95,
+            "kickoff_iso": ko, "created_iso": cr, "prev_hash": "GENESIS", "record_hash": h1,
+        },
+        {
+            "id": 2, "external_match_id": 102, "portfolio": "SHADOW_A", "market": "OU_2_5",
+            "selection": "OVER", "model_prob": 0.61, "odds_at_signal": 1.85,
+            "kickoff_iso": ko, "created_iso": cr, "prev_hash": h1, "record_hash": h2,
+        },
+    ]
+    assert verify_hash_chain(records)["is_valid"] is True
+
+    # Имитация подделки коэффициента задним числом
+    tampered = [dict(r) for r in records]
+    tampered[0]["odds_at_signal"] = 2.25
+    res = verify_hash_chain(tampered)
+    assert res["is_valid"] is False and 1 in res["broken_ids"]
+
+
+def test_walk_forward_backtest() -> None:
+    season = generate_synthetic_season(num_teams=18, seed=42)
+    out = run_walk_forward_backtest(season, min_matches_per_team=5, min_ev_pct=4.0)
+    assert out["total_matches_input"] == 306
+    assert out["matches_evaluated"] > 200
+    rep = out["report"]
+    assert rep["settled_count"] > 50
+    assert rep["brier_model"] is not None and rep["brier_bookie"] is not None
+    assert rep["p_value"] is not None
+    assert len(rep["calibration_buckets"]) >= 2
+
+
+def test_auth_and_clv() -> None:
+    pw_hash = hash_password("Secret123!")
+    assert verify_password("Secret123!", pw_hash) is True
+    assert verify_password("WrongPass", pw_hash) is False
+    tok = create_session_token(1, "admin@trueline.local", "ADMIN", "test-secret")
+    dec = decode_session_token(tok, "test-secret")
+    assert dec is not None and dec["role"] == "ADMIN"
+    assert compute_clv_pct(2.10, 2.00) == 5.0
+
+
+if __name__ == "__main__":
+    test_math_engine()
+    test_truth_hash_chain_and_tamper_detection()
+    test_walk_forward_backtest()
+    test_auth_and_clv()
+    print("ALL CORE TESTS PASSED!")

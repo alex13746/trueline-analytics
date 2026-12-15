@@ -1,0 +1,34 @@
+services:
+  trueline-db:
+    image: postgres:16-alpine
+    container_name: trueline-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-trueline}
+      POSTGRES_USER: ${POSTGRES_USER:-trueline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_db_pass}
+    volumes:
+      - trueline_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-trueline} -d ${POSTGRES_DB:-trueline}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  trueline-app:
+    build: .
+    container_name: trueline-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      trueline-db:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8090}:8090"
+    volumes:
+      - ./data:/app/data
+      - ./leagues.yaml:/app/leagues.yaml
+
+volumes:
+  trueline_pgdata:

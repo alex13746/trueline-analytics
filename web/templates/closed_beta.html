@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TrueLine Analytics — Доступ к платформе</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#121927; --border:#233048; --text:#e8eef8; --muted:#8fa3c0; --accent:#38bdf8; --ok:#22c55e; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:radial-gradient(circle at top,#142138,#0b0f17 60%); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .wrap { max-width:900px; width:100%; display:grid; grid-template-columns:1.1fr 0.9fr; gap:24px; align-items:stretch; }
+    @media (max-width:760px){ .wrap { grid-template-columns:1fr; } }
+    .hero, .card { background:rgba(18,25,39,.92); border:1px solid var(--border); border-radius:16px; padding:28px; }
+    .badge { display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; background:rgba(56,189,248,.14); color:var(--accent); border:1px solid rgba(56,189,248,.35); margin-bottom:14px; }
+    h1 { margin:0 0 10px; font-size:28px; letter-spacing:-0.02em; }
+    p { color:var(--muted); line-height:1.55; font-size:14px; }
+    .pillars { list-style:none; padding:0; margin:20px 0 0; display:grid; gap:10px; }
+    .pillars li { background:#0e1523; border:1px solid #1e2a40; border-radius:10px; padding:10px 12px; font-size:13px; }
+    .pillars b { color:var(--text); }
+    .tabs { display:flex; gap:8px; margin-bottom:18px; }
+    .tab { flex:1; padding:9px; border-radius:10px; border:1px solid var(--border); background:#0e1523; color:var(--muted); cursor:pointer; font-weight:600; }
+    .tab.active { background:rgba(56,189,248,.16); color:var(--text); border-color:var(--accent); }
+    label { display:block; font-size:12px; color:var(--muted); margin:10px 0 5px; }
+    input { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:#0a0f18; color:var(--text); font-size:14px; }
+    .btn { width:100%; margin-top:16px; padding:11px; border:none; border-radius:10px; background:var(--accent); color:#04111d; font-weight:700; font-size:14px; cursor:pointer; }
+    .hidden { display:none; }
+    .note { font-size:12px; color:var(--muted); margin-top:14px; text-align:center; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <span class="badge">Режим: {{ACCESS_MODE}}</span>
+      <h1>TrueLine Analytics</h1>
+      <p>Платформа количественной футбольной аналитики, математического моделирования вероятностей и публичной верификации точности моделей.</p>
+      <ul class="pillars">
+        <li><b>Честная линия:</b> Dixon-Coles Пуассон + xG + Glicko-2 с очисткой маржи и расчётом EV%.</li>
+        <li><b>Proof-of-Truth:</b> неизменяемый SHA-256 журнал до стартового свистка, Brier Score, CLV и p-value.</li>
+        <li><b>A/B-лаборатория:</b> независимое сравнение чистой математики, прогрузов линии и ИИ-фильтра травм.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="tabs">
+        <button id="t-login" class="tab active" onclick="showForm('login')">Вход</button>
+        <button id="t-reg" class="tab" onclick="showForm('reg')">Регистрация</button>
+      </div>
+      <form id="f-login" method="post" action="/auth/login">
+        <label>Email</label>
+        <input type="email" name="email" required placeholder="admin@trueline.local" />
+        <label>Пароль</label>
+        <input type="password" name="password" required placeholder="••••••••" />
+        <button class="btn" type="submit">Войти в терминал</button>
+      </form>
+      <form id="f-reg" class="hidden" method="post" action="/auth/register">
+        <label>Email</label>
+        <input type="email" name="email" required placeholder="you@example.com" />
+        <label>Пароль (от 6 символов)</label>
+        <input type="password" name="password" required minlength="6" />
+        <label>Инвайт-код (обязателен при CLOSED_BETA)</label>
+        <input type="text" name="invite_code" placeholder="TL-XXXXXXXX" />
+        <button class="btn" type="submit">Создать аккаунт</button>
+      </form>
+      <div class="note">Платформа предоставляет исключительно статистический анализ данных.</div>
+    </div>
+  </div>
+  <script>
+    function showForm(which){
+      document.getElementById('f-login').classList.toggle('hidden', which!=='login');
+      document.getElementById('f-reg').classList.toggle('hidden', which!=='reg');
+      document.getElementById('t-login').classList.toggle('active', which==='login');
+      document.getElementById('t-reg').classList.toggle('active', which==='reg');
+    }
+  </script>
+</body>
+</html>
