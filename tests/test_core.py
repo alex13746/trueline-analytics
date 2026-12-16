@@ -195,7 +195,17 @@ def test_v21_calibration_and_noise_cap() -> None:
     assert all(3.5 <= o.ev_pct <= 15.0 for o in fake_opps)
 
 
+
+
+def test_utc_normalization() -> None:
+    naive = datetime(2026, 12, 16, 18, 0, 0)
+    aware = datetime(2026, 12, 16, 17, 0, 0, tzinfo=timezone.utc)
+    norm = naive.replace(tzinfo=timezone.utc) if naive.tzinfo is None else naive.astimezone(timezone.utc)
+    assert (norm - aware).total_seconds() == 3600.0
+
+
 if __name__ == "__main__":
+    test_utc_normalization()
     test_v21_calibration_and_noise_cap()
     test_form_engine_splits_and_streaks()
     test_sstats_backtest_converter_and_by_league()

@@ -72,7 +72,7 @@ class InvitePayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.1.0")
+    app = FastAPI(title="TrueLine Analytics", version="2.2.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -591,6 +591,7 @@ def create_app() -> FastAPI:
         league_scope: str = Query("TOP5"),  # TOP5 | TOP10 | ALL | numeric league_id
         min_ev: float = Query(3.5, ge=0.0, le=25.0),
         max_ev: float = Query(15.0, ge=5.0, le=50.0),
+        max_odds: float = Query(5.5, ge=1.5, le=15.0),
         min_matches: int = Query(5, ge=2, le=15),
         max_records: int = Query(2000, ge=100, le=3000),
         _: dict = Depends(require_user),
@@ -601,6 +602,8 @@ def create_app() -> FastAPI:
 
         if scope == "TOP5":
             league_ids = [39, 140, 135, 78, 61]
+        elif scope == "TOP4_NOBL":
+            league_ids = [39, 140, 135, 61]
         elif scope == "TOP10":
             league_ids = [39, 140, 135, 78, 61, 235, 88, 94, 40, 2]
         elif scope.isdigit() and int(scope) > 0:
@@ -628,6 +631,7 @@ def create_app() -> FastAPI:
             min_matches_per_team=min_matches,
             min_ev_pct=min_ev,
             max_ev_pct=max_ev,
+            max_odds=max_odds,
             source_label=label,
         )
 

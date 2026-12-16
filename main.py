@@ -1,4 +1,5 @@
 import asyncio
+import traceback
 import aiohttp
 import uvicorn
 from config import settings
@@ -18,24 +19,33 @@ async def background_worker_loop() -> None:
 
         while True:
             now = asyncio.get_running_loop().time()
-            try:
-                async with AsyncSessionLocal() as db:
-                    if now - last_matches_sync >= settings.sync_matches_interval_sec:
+
+            if now - last_matches_sync >= settings.sync_matches_interval_sec:
+                try:
+                    async with AsyncSessionLocal() as db:
                         res = await pipeline.sync_upcoming_matches(db)
-                        print(f"[WORKER] Matches synced: {res}")
-                        last_matches_sync = now
+                        print(f"[WORKER] Matches synced: {res}", flush=True)
+                    last_matches_sync = now
+                except Exception as e:
+                    print(f"[WORKER ERROR matches] {e}\n{traceback.format_exc()}", flush=True)
 
-                    if now - last_odds_sync >= settings.sync_odds_interval_sec:
+            if now - last_odds_sync >= settings.sync_odds_interval_sec:
+                try:
+                    async with AsyncSessionLocal() as db:
                         res = await pipeline.sync_odds_and_generate_predictions(db)
-                        print(f"[WORKER] Odds & Shadow preds: {res}")
-                        last_odds_sync = now
+                        print(f"[WORKER] Odds & Shadow preds: {res}", flush=True)
+                    last_odds_sync = now
+                except Exception as e:
+                    print(f"[WORKER ERROR odds] {e}\n{traceback.format_exc()}", flush=True)
 
-                    if now - last_settle_sync >= settings.settle_interval_sec:
+            if now - last_settle_sync >= settings.settle_interval_sec:
+                try:
+                    async with AsyncSessionLocal() as db:
                         res = await pipeline.settle_finished_matches(db)
-                        print(f"[WORKER] Settlement: {res}")
-                        last_settle_sync = now
-            except Exception as e:
-                print(f"[WORKER ERROR] {e}")
+                        print(f"[WORKER] Settlement: {res}", flush=True)
+                    last_settle_sync = now
+                except Exception as e:
+                    print(f"[WORKER ERROR settle] {e}\n{traceback.format_exc()}", flush=True)
 
             await asyncio.sleep(30)
 

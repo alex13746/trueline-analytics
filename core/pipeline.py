@@ -18,6 +18,13 @@ from core.truth_engine import compute_clv_pct, compute_prediction_hash, evaluate
 from db.models import Match, OddsSnapshot, ShadowPrediction
 
 
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 class AnalyticsPipeline:
     """Единый фоновый конвейер v2: матчи, сплит-статистика Дома/Гости, прогрузы, Shadow A/B/C и авторасчёт."""
 
@@ -243,7 +250,7 @@ class AnalyticsPipeline:
             odds_map = dict(existing_model.get("odds") or {})
 
             # Запрашиваем доп. рынки (/Odds/{id}) только ограниченным батчем, чтобы синхронизация шла за 5–15 сек без таймаута
-            if ext_calls_done < max_ext_odds_calls and (len(odds_map) < 2 or (m.kickoff_at - now).total_seconds() <= 900):
+            if ext_calls_done < max_ext_odds_calls and (len(odds_map) < 2 or (_as_utc(m.kickoff_at) - now).total_seconds() <= 900):
                 ext_odds = await self.sstats.get_game_odds(m.external_id)
                 ext_calls_done += 1
                 for mk, sels in ext_odds.items():
@@ -252,7 +259,7 @@ class AnalyticsPipeline:
             if not odds_map:
                 continue
 
-            is_closing_window = (m.kickoff_at - now).total_seconds() <= 900
+            is_closing_window = (_as_utc(m.kickoff_at) - now).total_seconds() <= 900
             for market, sels in odds_map.items():
                 for sel, val in sels.items():
                     db.add(
@@ -385,7 +392,7 @@ class AnalyticsPipeline:
                 continue
 
             now = datetime.now(timezone.utc)
-            if match.status != "FINISHED" and match.kickoff_at < now - timedelta(hours=2, minutes=30):
+            if match.status != "FINISHED" and _as_utc(match.kickoff_at) < now - timedelta(hours=2, minutes=30):
                 detail = await self.sstats.get_game_details(match.external_id)
                 if detail:
                     parsed = parse_sstats_game(detail)
@@ -473,7 +480,7 @@ class AnalyticsPipeline:
             return False
 
         now = datetime.now(timezone.utc)
-        if now >= match.kickoff_at:
+        if now >= _as_utc(match.kickoff_at):
             return False
 
         last_res = await db.execute(
@@ -481,7 +488,7 @@ class AnalyticsPipeline:
         )
         prev_hash = last_res.scalar_one_or_none() or "GENESIS"
 
-        kickoff_iso = match.kickoff_at.isoformat()
+        kickoff_iso = _as_utc(match.kickoff_at).isoformat()
         created_iso = now.isoformat()
         rec_hash = compute_prediction_hash(
             prev_hash=prev_hash,

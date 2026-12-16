@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Analytics v2.1 — Терминал</title>
+  <title>TrueLine Analytics v2.2 — Терминал</title>
   <style>
     :root { --bg:#0a0e16; --panel:#111826; --card:#151e30; --border:#24324c; --text:#e8eef8; --muted:#8fa3c0; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing:border-box; }
@@ -63,7 +63,7 @@
 <body>
   <header>
     <div class="brand">
-      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2.1</span></span>
+      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2.2</span></span>
       <span id="hdr-mode" class="badge info">...</span>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -204,6 +204,7 @@
           <label class="f">Лиги (SStats)
             <select id="bt-league">
               <option value="TOP5" selected>Топ-5 Европы (до 2000 матчей)</option>
+              <option value="TOP4_NOBL">Топ-4 без Бундеслиги (PL/SA/LL/L1)</option>
               <option value="TOP10">Топ-10 лиг (до 2000 матчей)</option>
               <option value="39">Premier League (39)</option>
               <option value="140">La Liga (140)</option>
@@ -221,6 +222,9 @@
           </label>
           <label class="f">Макс. EV% (шум)
             <input id="bt-max-ev" type="number" step="1.0" value="15.0" style="width:85px;" />
+          </label>
+          <label class="f">Макс. кэф
+            <input id="bt-max-odds" type="number" step="0.2" value="5.5" style="width:80px;" />
           </label>
           <label class="f">Прогрев (туров)
             <input id="bt-min-m" type="number" value="5" min="2" max="15" style="width:85px;" />
@@ -633,10 +637,11 @@
       const scope = document.getElementById('bt-league').value;
       const ev = document.getElementById('bt-ev').value || 3.5;
       const maxEv = document.getElementById('bt-max-ev').value || 15.0;
+      const maxOdds = document.getElementById('bt-max-odds').value || 5.5;
       const minM = document.getElementById('bt-min-m').value || 5;
       btn.disabled = true; btn.textContent = 'Загрузка сезона из SStats...';
       try {
-        const res = await api(`/api/truth/backtest/sstats?year=${year}&league_scope=${scope}&min_ev=${ev}&max_ev=${maxEv}&min_matches=${minM}`, {method:'POST'});
+        const res = await api(`/api/truth/backtest/sstats?year=${year}&league_scope=${scope}&min_ev=${ev}&max_ev=${maxEv}&max_odds=${maxOdds}&min_matches=${minM}`, {method:'POST'});
         if(res) renderBacktestOutput(res, `SStats ${year} (${scope})`);
       } finally {
         btn.disabled = false; btn.textContent = 'Запустить реальный SStats бэктест';

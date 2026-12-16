@@ -48,6 +48,7 @@ def run_walk_forward_backtest(
     min_matches_per_team: int = 5,
     min_ev_pct: float = 3.5,
     max_ev_pct: float = 15.0,
+    max_odds: float = 5.5,
     source_label: str = "WALK_FORWARD_BACKTEST",
 ) -> dict:
     """
@@ -123,7 +124,7 @@ def run_walk_forward_backtest(
                 glicko_win_prob_away=m.get("glicko_win_prob_away"),
             )
             opps = find_value_opportunities(
-                probs, m["odds"], min_ev_pct=min_ev_pct, max_ev_pct=max_ev_pct
+                probs, m["odds"], min_ev_pct=min_ev_pct, max_ev_pct=max_ev_pct, max_odds=max_odds
             )
 
             if opps:
