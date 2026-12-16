@@ -204,7 +204,22 @@ def test_utc_normalization() -> None:
     assert (norm - aware).total_seconds() == 3600.0
 
 
+
+
+def test_hash_stability_naive_vs_aware() -> None:
+    h_aware = compute_prediction_hash(
+        "GENESIS", 555, "SHADOW_A", "1X2", "HOME", 0.55, 2.05,
+        "2026-12-16T18:00:00.123456+00:00", "2026-12-16T12:00:00.654321+00:00"
+    )
+    h_naive = compute_prediction_hash(
+        "GENESIS", 555, "SHADOW_A", "1X2", "HOME", 0.55, 2.05,
+        "2026-12-16T18:00:00", "2026-12-16T12:00:00"
+    )
+    assert h_aware == h_naive
+
+
 if __name__ == "__main__":
+    test_hash_stability_naive_vs_aware()
     test_utc_normalization()
     test_v21_calibration_and_noise_cap()
     test_form_engine_splits_and_streaks()

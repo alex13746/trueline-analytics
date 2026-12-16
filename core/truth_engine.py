@@ -1,7 +1,21 @@
 import hashlib
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def canonical_utc_iso(dt: datetime | str) -> str:
+    """Единый канонический формат UTC (без микросекунд и расхождений naive/aware) для SHA-256."""
+    if isinstance(dt, str):
+        s = dt.strip()
+        if s.endswith('Z'):
+            s = s[:-1] + '+00:00'
+        dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def compute_prediction_hash(
@@ -15,9 +29,11 @@ def compute_prediction_hash(
     kickoff_iso: str,
     created_iso: str,
 ) -> str:
+    k_norm = canonical_utc_iso(kickoff_iso)
+    c_norm = canonical_utc_iso(created_iso)
     payload = (
         f"{prev_hash}|{external_match_id}|{portfolio}|{market}|{selection}|"
-        f"{model_prob:.5f}|{odds_at_signal:.3f}|{kickoff_iso}|{created_iso}"
+        f"{model_prob:.5f}|{odds_at_signal:.3f}|{k_norm}|{c_norm}"
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 

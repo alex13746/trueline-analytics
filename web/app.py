@@ -37,7 +37,7 @@ from core.math_engine import (
     remove_vig,
 )
 from core.pipeline import AnalyticsPipeline
-from core.truth_engine import evaluate_portfolio_truth, verify_hash_chain
+from core.truth_engine import canonical_utc_iso, evaluate_portfolio_truth, verify_hash_chain
 from db.models import InviteCode, Match, OddsSnapshot, ShadowPrediction, User
 from db.session import get_db
 
@@ -72,7 +72,7 @@ class InvitePayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.2.0")
+    app = FastAPI(title="TrueLine Analytics", version="2.2.1")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -554,8 +554,8 @@ def create_app() -> FastAPI:
                 "status": p.status,
                 "outcome": p.outcome,
                 "flat_pnl": p.flat_pnl,
-                "kickoff_iso": p.kickoff_at.isoformat(),
-                "created_iso": p.created_at.isoformat(),
+                "kickoff_iso": canonical_utc_iso(p.kickoff_at),
+                "created_iso": canonical_utc_iso(p.created_at),
                 "prev_hash": p.prev_hash,
                 "record_hash": p.record_hash,
             }

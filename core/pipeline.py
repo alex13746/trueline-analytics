@@ -19,6 +19,15 @@ from db.models import Match, OddsSnapshot, ShadowPrediction
 
 
 
+
+NOISY_MATCH_TOKENS = ("u18", "u19", "u20", "u21", "u23", "youth", "reserve", "friendly", "women", "(w)")
+
+
+def _is_noisy_match(league_name: str, home_team: str, away_team: str) -> bool:
+    blob = f"{league_name} {home_team} {away_team}".lower()
+    return any(tok in blob for tok in NOISY_MATCH_TOKENS)
+
+
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -479,8 +488,10 @@ class AnalyticsPipeline:
         if await self._prediction_exists(db, match.id, portfolio, opp.market, opp.selection):
             return False
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
         if now >= _as_utc(match.kickoff_at):
+            return False
+        if _is_noisy_match(match.league_name, match.home_team, match.away_team):
             return False
 
         last_res = await db.execute(
