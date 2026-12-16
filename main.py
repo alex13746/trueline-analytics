@@ -16,6 +16,7 @@ async def background_worker_loop() -> None:
         last_matches_sync = 0.0
         last_odds_sync = 0.0
         last_settle_sync = 0.0
+        last_news_sync = 0.0
 
         while True:
             now = asyncio.get_running_loop().time()
@@ -46,6 +47,15 @@ async def background_worker_loop() -> None:
                     last_settle_sync = now
                 except Exception as e:
                     print(f"[WORKER ERROR settle] {e}\n{traceback.format_exc()}", flush=True)
+
+            if now - last_news_sync >= 900:
+                try:
+                    async with AsyncSessionLocal() as db:
+                        res = await pipeline.sync_sports_news(db)
+                        print(f"[WORKER] Sports RSS news: {res}", flush=True)
+                    last_news_sync = now
+                except Exception as e:
+                    print(f"[WORKER ERROR news] {e}\n{traceback.format_exc()}", flush=True)
 
             await asyncio.sleep(30)
 

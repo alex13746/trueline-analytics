@@ -1,7 +1,21 @@
-# Настройки лиг и чистоты данных TrueLine Analytics
-# filter_by_leagues: false — загружает все доступные матчи на ближайшие 48ч (фильтрация по лиге доступна в Скринере).
-# Установите true, если хотите ограничить сбор только списком ниже.
+# Настройки лиг, новостных RSS и чистоты данных TrueLine Analytics v2.3
+# filter_by_leagues: false — в Скринере показываются все матчи на 48ч.
+# Фильтр для теневых портфелей Shadow A/B/C переключается прямо в Админке (кнопка «Только Топ-лиги для Shadow»).
 filter_by_leagues: false
+
+# Проверенные лиги для режима "Только Топ-лиги для Shadow A/B/C"
+# (по результатам Walk-Forward 2023-2025: PL, Serie A, La Liga, Ligue 1 + топ-вторые лиги, без Бундеслиги по умолчанию)
+shadow_verified_league_ids:
+  - 39   # Premier League (England)
+  - 135  # Serie A (Italy)
+  - 140  # La Liga (Spain)
+  - 61   # Ligue 1 (France)
+  - 2    # UEFA Champions League
+  - 3    # UEFA Europa League
+  - 88   # Eredivisie (Netherlands)
+  - 94   # Primeira Liga (Portugal)
+  - 40   # Championship (England)
+  - 235  # Premier League (Russia)
 
 leagues:
   - name: Premier League
@@ -19,7 +33,7 @@ leagues:
   - name: Bundesliga
     country: Germany
     sstats_id: 78
-    enabled: true
+    enabled: false
   - name: Ligue 1
     country: France
     sstats_id: 61
@@ -47,12 +61,17 @@ leagues:
 
 data_quality:
   min_matches_played: 5
-  max_bookmaker_margin_pct: 8.5
+  max_bookmaker_margin_pct: 10.5
 
+# Спортивные RSS-ленты (0 токенов на сбор и фильтрацию)
 sports_rss:
   - name: bbc_football
     url: https://feeds.bbci.co.uk/sport/football/rss.xml
   - name: espn_soccer
     url: https://www.espn.com/espn/rss/soccer/news
+  - name: skysports_football
+    url: https://www.skysports.com/rss/12040
   - name: championat_football
     url: https://www.championat.com/rss/news/football/
+  - name: sports_ru_football
+    url: https://www.sports.ru/rss/rubric.xml?s=208

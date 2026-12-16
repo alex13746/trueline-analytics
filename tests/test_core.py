@@ -218,7 +218,27 @@ def test_hash_stability_naive_vs_aware() -> None:
     assert h_aware == h_naive
 
 
+
+
+def test_sports_news_classifier_and_matcher() -> None:
+    from collectors.sports_news import classify_news_item, text_mentions_team
+
+    cat, score = classify_news_item("Arsenal striker ruled out with hamstring injury", "Will miss two weeks")
+    assert cat == "injury" and score < 0
+
+    cat_ru, _ = classify_news_item("Главный тренер Спартака отправлен в отставку", "")
+    assert cat_ru == "coach"
+
+    cat_noise, _ = classify_news_item("Transfer rumour: Arsenal linked with new midfielder", "Gossip column")
+    assert cat_noise is None
+
+    assert text_mentions_team("Man Utd suffer huge injury blow ahead of derby", "Manchester United") is True
+    assert text_mentions_team("Нападающий Барселоны пропустит матч из-за травмы", "Barcelona") is True
+    assert text_mentions_team("Chelsea goalkeeper doubt for weekend", "Arsenal") is False
+
+
 if __name__ == "__main__":
+    test_sports_news_classifier_and_matcher()
     test_hash_stability_naive_vs_aware()
     test_utc_normalization()
     test_v21_calibration_and_noise_cap()

@@ -3,7 +3,9 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from collectors.sports_news import find_match_news, sync_sports_news_to_db
 from collectors.sstats import SStatsClient, parse_sstats_game
+from core.auth import get_shadow_top_leagues_only
 from config import settings
 from core.ai_scout import AIScout
 from core.form_engine import build_team_split_stats
@@ -42,6 +44,9 @@ class AnalyticsPipeline:
         self.sstats = SStatsClient(session)
         self.scout = AIScout()
         self.notary = TelegramNotary()
+
+    async def sync_sports_news(self, db: AsyncSession) -> dict:
+        return await sync_sports_news_to_db(self.http, db)
 
     async def sync_upcoming_matches(self, db: AsyncSession) -> dict:
         cfg = settings.load_leagues_config()
@@ -359,6 +364,8 @@ class AnalyticsPipeline:
                     injuries = await self.sstats.get_game_injuries(m.external_id)
                     if injuries:
                         m.injuries_json = json.dumps(injuries[:15], ensure_ascii=False)
+                    match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=5)
+                    news_lines = [f"[{n['category']}|{n['source']}] {n['title']}" for n in match_news]
                     ai_res = await self.scout.review_signal(
                         match_label=f"{m.home_team} — {m.away_team}",
                         league=m.league_name,
@@ -369,7 +376,7 @@ class AnalyticsPipeline:
                         ev_pct=best.ev_pct,
                         steam_drop_pct=steam_drop,
                         injuries=injuries,
-                        recent_news=[],
+                        recent_news=news_lines,
                         db=db,
                         purpose="shadow_c",
                     )
@@ -493,6 +500,11 @@ class AnalyticsPipeline:
             return False
         if _is_noisy_match(match.league_name, match.home_team, match.away_team):
             return False
+        if await get_shadow_top_leagues_only(db):
+            cfg = settings.load_leagues_config()
+            verified_ids = {int(x) for x in (cfg.get("shadow_verified_league_ids") or [])}
+            if verified_ids and int(match.league_id) not in verified_ids:
+                return False
 
         last_res = await db.execute(
             select(ShadowPrediction.record_hash).order_by(desc(ShadowPrediction.id)).limit(1)

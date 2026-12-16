@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from collectors.sports_news import SportsNewsCollector, find_match_news
 from collectors.sstats import SStatsClient
 from config import settings
 from core.ai_scout import AIScout
@@ -21,8 +22,10 @@ from core.auth import (
     create_session_token,
     decode_session_token,
     get_access_mode,
+    get_shadow_top_leagues_only,
     hash_password,
     set_access_mode,
+    set_shadow_top_leagues_only,
     verify_password,
 )
 from core.backtester import (
@@ -71,8 +74,12 @@ class InvitePayload(BaseModel):
     max_uses: int = 1
 
 
+class ShadowFilterPayload(BaseModel):
+    top_leagues_only: bool
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.2.1")
+    app = FastAPI(title="TrueLine Analytics", version="2.3.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -154,6 +161,7 @@ def create_app() -> FastAPI:
         return {
             "user": user,
             "access_mode": await get_access_mode(db),
+            "shadow_top_leagues_only": await get_shadow_top_leagues_only(db),
             "llm_tokens_today": tokens_used,
             "llm_tokens_limit": settings.llm_max_tokens_day,
         }
@@ -383,6 +391,8 @@ def create_app() -> FastAPI:
             for p in pred_res.scalars().all()
         ]
 
+        match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=6)
+
         return {
             "match": {
                 "id": m.id,
@@ -406,6 +416,7 @@ def create_app() -> FastAPI:
             "top_scores": probs.top_scores,
             "odds_history": odds_history,
             "injuries": injuries,
+            "news": match_news,
             "predictions": preds,
         }
 
@@ -434,6 +445,8 @@ def create_app() -> FastAPI:
             mk, sel, m_prob, bk_odds, ev = "1X2", "HOME", probs.p_home, round(1.0 / max(probs.p_home, 0.05), 2), 0.0
 
         injuries = json.loads(m.injuries_json or "[]")
+        match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=5)
+        news_lines = [f"[{n['category']}|{n['source']}] {n['title']}" for n in match_news]
         scout = AIScout()
         review = await scout.review_signal(
             match_label=f"{m.home_team} — {m.away_team}",
@@ -445,7 +458,7 @@ def create_app() -> FastAPI:
             ev_pct=ev,
             steam_drop_pct=0.0,
             injuries=injuries,
-            recent_news=[],
+            recent_news=news_lines,
             db=db,
             purpose="manual_review",
             force_allow=True,
@@ -671,14 +684,24 @@ def create_app() -> FastAPI:
         inv = await create_invite(db, created_by=admin["email"], role=payload.role, max_uses=payload.max_uses)
         return {"code": inv.code, "role": inv.role_granted, "max_uses": inv.max_uses}
 
+    @app.post("/api/admin/shadow-filter")
+    async def api_set_shadow_filter(
+        payload: ShadowFilterPayload,
+        _: dict = Depends(require_admin),
+        db: AsyncSession = Depends(get_db),
+    ):
+        enabled = await set_shadow_top_leagues_only(db, payload.top_leagues_only)
+        return {"shadow_top_leagues_only": enabled}
+
     @app.post("/api/admin/sync-now")
     async def api_admin_sync_now(_: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
         async with aiohttp.ClientSession() as http:
             pipe = AnalyticsPipeline(http)
+            r0 = await pipe.sync_sports_news(db)
             r1 = await pipe.sync_upcoming_matches(db)
             r2 = await pipe.sync_odds_and_generate_predictions(db, max_ext_odds_calls=5)
             r3 = await pipe.settle_finished_matches(db)
-        return {"matches": r1, "odds": r2, "settlement": r3}
+        return {"news": r0, "matches": r1, "odds": r2, "settlement": r3}
 
     @app.get("/api/admin/health-check")
     async def api_health_check(_: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
@@ -735,6 +758,18 @@ def create_app() -> FastAPI:
                 else f"Отключён (0 токенов — работают Shadow A/B; лимит {settings.llm_max_tokens_day}/день)"
             ),
         })
+        t0 = time.perf_counter()
+        async with aiohttp.ClientSession() as http:
+            nc = SportsNewsCollector(http)
+            _, nstats = await nc.fetch_all_feeds()
+            ms = int((time.perf_counter() - t0) * 1000)
+            checks.append({
+                "service": "Спортивные RSS (Травмы/Контекст)",
+                "status": "OK" if nstats["feeds_ok"] > 0 else "WARN",
+                "latency_ms": ms,
+                "details": f"Лент OK: {nstats['feeds_ok']}/{nstats['feeds_total']} | релевантных: {nstats['items_matched']}",
+            })
+
         checks.append({
             "service": "Telegram Нотариус",
             "status": "OK" if (settings.tg_notary_enabled and settings.tg_bot_token) else "SKIP",

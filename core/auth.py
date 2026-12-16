@@ -64,3 +64,23 @@ async def create_invite(db: AsyncSession, created_by: str, role: str = "BETA", m
     await db.commit()
     await db.refresh(inv)
     return inv
+
+
+async def get_shadow_top_leagues_only(db: AsyncSession) -> bool:
+    res = await db.execute(select(SystemSetting).where(SystemSetting.key == "shadow_top_leagues_only"))
+    row = res.scalar_one_or_none()
+    if not row:
+        return False
+    return row.value.strip().lower() == "true"
+
+
+async def set_shadow_top_leagues_only(db: AsyncSession, enabled: bool) -> bool:
+    val = "true" if enabled else "false"
+    res = await db.execute(select(SystemSetting).where(SystemSetting.key == "shadow_top_leagues_only"))
+    row = res.scalar_one_or_none()
+    if row:
+        row.value = val
+    else:
+        db.add(SystemSetting(key="shadow_top_leagues_only", value=val))
+    await db.commit()
+    return enabled

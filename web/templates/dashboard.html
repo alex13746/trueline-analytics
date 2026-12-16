@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Analytics v2.2.1 — Терминал</title>
+  <title>TrueLine Analytics v2.3 — Терминал</title>
   <style>
     :root { --bg:#0a0e16; --panel:#111826; --card:#151e30; --border:#24324c; --text:#e8eef8; --muted:#8fa3c0; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing:border-box; }
@@ -63,7 +63,7 @@
 <body>
   <header>
     <div class="brand">
-      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2.2.1</span></span>
+      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2.3</span></span>
       <span id="hdr-mode" class="badge info">...</span>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -273,6 +273,11 @@
             <button class="btn btn-primary" onclick="setMode('PUBLIC')">Открыть PUBLIC</button>
             <button class="btn" onclick="syncNow(this)">Синхронизировать SStats сейчас</button>
           </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px;background:#0f1625;border:1px solid #1e2a40;border-radius:10px;">
+            <span style="font-size:12px;"><b>Фильтр Shadow A/B/C:</b> <span id="adm-shadow-filter" class="badge info">...</span></span>
+            <button class="btn" onclick="setShadowFilter(true)">Только Топ-лиги</button>
+            <button class="btn" onclick="setShadowFilter(false)">Все взрослые лиги</button>
+          </div>
           <div style="display:flex;gap:8px;margin-bottom:12px;">
             <button class="btn" onclick="createInvite()">+ Сгенерировать инвайт-код (BETA)</button>
           </div>
@@ -341,6 +346,8 @@
       document.getElementById('hdr-user').textContent = `${me.user.email} (${me.user.role})`;
       document.getElementById('hdr-mode').textContent = me.access_mode;
       document.getElementById('hdr-tokens').textContent = `LLM: ${me.llm_tokens_today}/${me.llm_tokens_limit}`;
+      const sfEl = document.getElementById('adm-shadow-filter');
+      if(sfEl) sfEl.textContent = me.shadow_top_leagues_only ? 'ТОЛЬКО ТОП-ЛИГИ' : 'ВСЕ ВЗРОСЛЫЕ ЛИГИ';
       if(me.user.role === 'ADMIN') document.getElementById('tab-admin').classList.remove('hidden');
       loadScreener();
     }
@@ -505,12 +512,16 @@
 
       const injHtml = (d.injuries || []).length
         ? (d.injuries || []).map(i=>`<div style="padding:5px 0;border-bottom:1px solid #1e2a40;font-size:12px;"><b>${i.player || i.playerName || 'Игрок'}</b> (${i.team || i.teamName || ''}) — ${i.reason || i.type || 'травма'}</div>`).join('')
-        : '<div style="font-size:12px;color:var(--muted)">Нет зафиксированных травм и дисквалификаций в SStats.</div>';
+        : '<div style="font-size:12px;color:var(--muted)">Нет зафиксированных травм в SStats.</div>';
+
+      const newsHtml = (d.news || []).length
+        ? (d.news || []).map(n=>`<div style="padding:6px 0;border-bottom:1px solid #1e2a40;font-size:12px;"><span class="badge warn">${n.category}</span> <b>${n.team}</b> (${n.source}): ${n.title}</div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">Свежих новостей о травмах/ротации по этим командам за 72ч не найдено.</div>';
 
       document.getElementById('mm-content').innerHTML = splitsHtml + scoresHtml + marketsHtml + `
         <div class="grid-2">
           <div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Движение линии (Прогрузы)</div>${steamCharts}</div>
-          <div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Травмы и дисквалификации</div>${injHtml}</div>
+          <div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Травмы (SStats) и Новости СМИ (RSS)</div>${injHtml}<div style="font-weight:700;margin:12px 0 6px;font-size:13px;">Свежие инфоповоды из RSS (72ч)</div>${newsHtml}</div>
         </div>`;
     }
 
@@ -652,6 +663,15 @@
       const ev = document.getElementById('bt-ev').value || 4.0;
       const res = await api(`/api/truth/backtest/demo?min_ev=${ev}`, {method:'POST'});
       if(res) renderBacktestOutput(res, 'Синтетический демо-сезон');
+    }
+
+    async function setShadowFilter(topOnly){
+      const res = await api('/api/admin/shadow-filter', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({top_leagues_only: topOnly})
+      });
+      if(res){
+        document.getElementById('adm-shadow-filter').textContent = res.shadow_top_leagues_only ? 'ТОЛЬКО ТОП-ЛИГИ' : 'ВСЕ ВЗРОСЛЫЕ ЛИГИ';
+      }
     }
 
     async function setMode(mode){
