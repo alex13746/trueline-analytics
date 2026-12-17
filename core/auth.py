@@ -70,7 +70,7 @@ async def get_shadow_top_leagues_only(db: AsyncSession) -> bool:
     res = await db.execute(select(SystemSetting).where(SystemSetting.key == "shadow_top_leagues_only"))
     row = res.scalar_one_or_none()
     if not row:
-        return False
+        return True
     return row.value.strip().lower() == "true"
 
 

@@ -3,142 +3,398 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Analytics v2.3 — Терминал</title>
+  <title>TrueLine Stats v2.5 — Футбольная аналитика</title>
   <style>
-    :root { --bg:#0a0e16; --panel:#111826; --card:#151e30; --border:#24324c; --text:#e8eef8; --muted:#8fa3c0; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    :root {
+      --bg:#f2f4f7;
+      --nav:#1b2432;
+      --nav-sub:#ffffff;
+      --card:#ffffff;
+      --card-soft:#f8fafc;
+      --border:#e2e8f0;
+      --border-strong:#cbd5e1;
+      --text:#0f172a;
+      --text-2:#334155;
+      --muted:#64748b;
+      --green:#16a34a;
+      --green-hover:#15803d;
+      --green-bg:#dcfce7;
+      --green-txt:#166534;
+      --amber-bg:#fef3c7;
+      --amber-txt:#92400e;
+      --red-bg:#fee2e2;
+      --red-txt:#991b1b;
+      --blue:#0284c7;
+      --blue-bg:#e0f2fe;
+      --blue-txt:#075985;
+    }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
-    header { display:flex; justify-content:space-between; align-items:center; padding:14px 22px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; gap:12px; }
-    .brand { font-weight:800; font-size:18px; letter-spacing:-0.02em; display:flex; align-items:center; gap:10px; }
-    .badge { display:inline-block; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; border:1px solid var(--border); background:#0c1320; color:var(--muted); }
-    .badge.ok { color:var(--ok); border-color:rgba(34,197,94,.4); background:rgba(34,197,94,.1); }
-    .badge.warn { color:var(--warn); border-color:rgba(245,158,11,.4); background:rgba(245,158,11,.1); }
-    .badge.err { color:var(--err); border-color:rgba(239,68,68,.4); background:rgba(239,68,68,.1); }
-    .badge.info { color:var(--accent); border-color:rgba(56,189,248,.4); background:rgba(56,189,248,.1); }
-    nav { display:flex; gap:8px; padding:12px 22px; background:#0d1320; border-bottom:1px solid var(--border); overflow-x:auto; }
-    .tab { padding:8px 14px; border-radius:10px; border:1px solid transparent; background:transparent; color:var(--muted); font-weight:600; cursor:pointer; white-space:nowrap; }
-    .tab.active { background:rgba(56,189,248,.14); color:var(--text); border-color:rgba(56,189,248,.4); }
-    main { max-width:1420px; margin:0 auto; padding:20px; }
+    body {
+      margin:0;
+      font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+      background:var(--bg);
+      color:var(--text);
+      -webkit-font-smoothing:antialiased;
+    }
+
+    /* FootyStats-style dark navy topbar with green accent */
+    header {
+      background:var(--nav);
+      color:#fff;
+      padding:12px 22px;
+      display:flex;
+      justify-content:space-between;
+      align-items:center;
+      flex-wrap:wrap;
+      gap:10px;
+      border-bottom:3px solid var(--green);
+    }
+    .brand {
+      font-weight:800;
+      font-size:19px;
+      letter-spacing:-0.02em;
+      display:flex;
+      align-items:center;
+      gap:8px;
+    }
+    .brand-dot {
+      width:10px; height:10px; border-radius:50%;
+      background:#22c55e; display:inline-block;
+      box-shadow:0 0 0 3px rgba(34,197,94,.25);
+    }
+    .hdr-pill {
+      display:inline-flex; align-items:center; gap:5px;
+      padding:4px 10px; border-radius:999px;
+      font-size:11px; font-weight:700;
+      background:rgba(255,255,255,.1); color:#e2e8f0;
+      border:1px solid rgba(255,255,255,.15);
+    }
+    .hdr-pill.green { background:rgba(34,197,94,.2); color:#86efac; border-color:rgba(134,239,172,.35); }
+    .btn-logout {
+      padding:6px 12px; border-radius:7px; border:1px solid rgba(255,255,255,.22);
+      background:transparent; color:#e2e8f0; font-size:12px; font-weight:600; cursor:pointer;
+    }
+    .btn-logout:hover { background:rgba(255,255,255,.1); }
+
+    /* Clean white sub-navigation bar */
+    nav {
+      background:var(--nav-sub);
+      border-bottom:1px solid var(--border);
+      padding:0 22px;
+      display:flex;
+      gap:4px;
+      overflow-x:auto;
+      box-shadow:0 1px 3px rgba(15,23,42,.04);
+    }
+    .tab {
+      padding:13px 16px;
+      border:none;
+      border-bottom:3px solid transparent;
+      background:transparent;
+      color:var(--muted);
+      font-weight:700;
+      font-size:13.5px;
+      cursor:pointer;
+      white-space:nowrap;
+      transition:color .15s, border-color .15s;
+    }
+    .tab:hover { color:var(--text); }
+    .tab.active { color:var(--green); border-bottom-color:var(--green); }
+
+    main { max-width:1380px; margin:0 auto; padding:18px 20px 40px; }
     .hidden { display:none !important; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:16px; }
-    .card-hdr { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; }
-    .card-title { font-weight:700; font-size:16px; }
+
+    /* White FootyStats-style cards */
+    .card {
+      background:var(--card);
+      border:1px solid var(--border);
+      border-radius:10px;
+      padding:16px 18px;
+      margin-bottom:16px;
+      box-shadow:0 1px 4px rgba(15,23,42,.04);
+    }
+    .card-hdr {
+      display:flex; justify-content:space-between; align-items:center;
+      flex-wrap:wrap; gap:10px; margin-bottom:12px;
+    }
+    .card-title { font-weight:800; font-size:16px; color:var(--text); letter-spacing:-0.01em; }
+    .card-sub { font-size:12.5px; color:var(--muted); margin-top:2px; }
+
+    /* Quick stat summary strip */
+    .summary-strip {
+      display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px;
+    }
+    @media (max-width:860px){ .summary-strip { grid-template-columns:repeat(2,1fr); } }
+    .stat-tile {
+      background:#fff; border:1px solid var(--border); border-radius:10px;
+      padding:12px 14px; box-shadow:0 1px 3px rgba(15,23,42,.03);
+      border-left:4px solid var(--green);
+    }
+    .stat-tile.blue { border-left-color:var(--blue); }
+    .stat-tile.amber { border-left-color:#f59e0b; }
+    .stat-tile-lbl { font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.03em; }
+    .stat-tile-val { font-size:22px; font-weight:800; color:var(--text); margin-top:4px; }
+
     .grid-3 { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
     .grid-2 { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
-    @media (max-width:920px){ .grid-3,.grid-2 { grid-template-columns:1fr; } }
+    @media (max-width:920px){ .grid-3,.grid-2 { grid-template-columns:1fr; } main { padding:12px; } }
+
+    /* Filters bar */
     .filters { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
-    label.f { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--muted); }
-    input, select { padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:#0b101b; color:var(--text); font-size:13px; }
-    .btn { padding:8px 14px; border-radius:8px; border:1px solid var(--border); background:#18243a; color:var(--text); font-weight:600; cursor:pointer; font-size:13px; text-decoration:none; }
-    .btn-primary { background:var(--accent); color:#04111d; border-color:var(--accent); }
+    label.f { display:flex; flex-direction:column; gap:4px; font-size:11.5px; font-weight:600; color:var(--text-2); }
+    input, select {
+      padding:8px 10px; border-radius:7px; border:1px solid var(--border-strong);
+      background:#fff; color:var(--text); font-size:13px;
+    }
+    input:focus, select:focus { outline:none; border-color:var(--green); box-shadow:0 0 0 3px rgba(22,163,74,.12); }
+
+    /* Buttons */
+    .btn {
+      padding:8px 14px; border-radius:7px; border:1px solid var(--border-strong);
+      background:#fff; color:var(--text); font-weight:700; cursor:pointer;
+      font-size:13px; text-decoration:none; display:inline-flex; align-items:center; gap:6px;
+    }
+    .btn:hover { background:#f8fafc; border-color:#94a3b8; }
+    .btn-primary { background:var(--green); color:#fff; border-color:var(--green); }
+    .btn-primary:hover { background:var(--green-hover); border-color:var(--green-hover); }
     .btn:disabled { opacity:0.6; cursor:not-allowed; }
+
+    /* Badges & FootyStats Color-Coded Pills */
+    .badge {
+      display:inline-flex; align-items:center; padding:3px 8px; border-radius:6px;
+      font-size:11.5px; font-weight:700; background:#f1f5f9; color:var(--text-2);
+      border:1px solid var(--border);
+    }
+    .badge.ok { background:var(--green-bg); color:var(--green-txt); border-color:#bbf7d0; }
+    .badge.warn { background:var(--amber-bg); color:var(--amber-txt); border-color:#fde68a; }
+    .badge.err { background:var(--red-bg); color:var(--red-txt); border-color:#fecaca; }
+    .badge.info { background:var(--blue-bg); color:var(--blue-txt); border-color:#bae6fd; }
+
+    /* FootyStats-style percentage heatmap pills */
+    .pct-pill {
+      display:inline-block; min-width:44px; text-align:center;
+      padding:3px 6px; border-radius:5px; font-weight:800; font-size:12px;
+      font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    }
+    .pct-high { background:#dcfce7; color:#166534; }
+    .pct-mid  { background:#fef9c3; color:#854d0e; }
+    .pct-low  { background:#f1f5f9; color:#475569; }
+    .ppg-pill {
+      display:inline-block; padding:2px 6px; border-radius:5px;
+      font-weight:800; font-size:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    }
+    .ppg-good { background:#dcfce7; color:#166534; }
+    .ppg-avg  { background:#fef3c7; color:#92400e; }
+    .ppg-bad  { background:#fee2e2; color:#991b1b; }
+
+    /* Tables */
     .table-wrap { overflow-x:auto; }
     table { width:100%; border-collapse:collapse; font-size:13px; }
-    th, td { text-align:left; padding:9px 10px; border-bottom:1px solid #1e2a40; white-space:nowrap; }
-    th { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:0.04em; }
-    tbody tr.clickable { cursor:pointer; transition:background .15s; }
-    tbody tr.clickable:hover { background:rgba(56,189,248,.07); }
+    th, td { text-align:left; padding:10px 10px; border-bottom:1px solid var(--border); white-space:nowrap; }
+    th {
+      background:#f8fafc; color:var(--muted); font-size:11px; font-weight:700;
+      text-transform:uppercase; letter-spacing:0.03em; border-top:1px solid var(--border);
+    }
+    tbody tr.clickable { cursor:pointer; transition:background .12s; }
+    tbody tr.clickable:hover { background:#f0fdf4; }
     .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
-    .kpi-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-top:10px; }
-    .kpi { background:#0d1422; border:1px solid #1e2b42; border-radius:10px; padding:10px; }
-    .kpi-lbl { font-size:11px; color:var(--muted); }
-    .kpi-val { font-size:18px; font-weight:700; margin-top:3px; }
-    .bar-bg { width:100%; height:8px; background:#0b111d; border-radius:4px; overflow:hidden; margin-top:4px; }
-    .bar-fill { height:100%; background:var(--accent); }
+
+    /* League group divider row (FootyStats signature style) */
+    tr.league-divider td {
+      background:#f1f5f9; color:#0f172a; font-weight:800; font-size:12px;
+      padding:7px 10px; border-top:1px solid var(--border-strong); border-bottom:1px solid var(--border);
+    }
+    .match-teams { display:flex; flex-direction:column; gap:2px; }
+    .match-teams .t-home { font-weight:700; color:#0f172a; }
+    .match-teams .t-away { font-weight:500; color:#475569; }
+
+    /* Form pills W/D/L -> В/Н/П */
     .form-dots { display:inline-flex; gap:3px; }
-    .dot { width:16px; height:16px; border-radius:4px; display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:800; }
-    .dot.W { background:rgba(34,197,94,.22); color:var(--ok); }
-    .dot.D { background:rgba(245,158,11,.22); color:var(--warn); }
-    .dot.L { background:rgba(239,68,68,.22); color:var(--err); }
-    .streak-tag { display:inline-block; padding:2px 6px; border-radius:6px; font-size:10px; background:rgba(56,189,248,.12); color:var(--accent); margin-right:4px; }
+    .dot {
+      width:18px; height:18px; border-radius:4px;
+      display:inline-flex; align-items:center; justify-content:center;
+      font-size:10px; font-weight:800; color:#fff;
+    }
+    .dot.W { background:#16a34a; }
+    .dot.D { background:#eab308; }
+    .dot.L { background:#ef4444; }
+
+    .streak-tag {
+      display:inline-block; padding:2px 7px; border-radius:5px;
+      font-size:10.5px; font-weight:700; background:#e0f2fe; color:#0369a1; margin-right:4px;
+    }
+
+    /* KPI Boxes */
+    .kpi-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-top:10px; }
+    .kpi { background:var(--card-soft); border:1px solid var(--border); border-radius:8px; padding:10px; }
+    .kpi-lbl { font-size:11px; font-weight:600; color:var(--muted); display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+    .kpi-val { font-size:16.5px; font-weight:800; color:var(--text); margin-top:4px; }
+
+    .bar-bg { width:100%; height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden; margin-top:5px; }
+    .bar-fill { height:100%; background:var(--green); border-radius:999px; }
+
+    /* FootyStats comparison bar inside Match Modal */
+    .cmp-row { margin-bottom:10px; }
+    .cmp-labels { display:flex; justify-content:space-between; font-size:12px; font-weight:700; margin-bottom:4px; }
+    .cmp-track { display:flex; height:8px; border-radius:999px; overflow:hidden; background:#e2e8f0; gap:2px; }
+    .cmp-left { background:#16a34a; }
+    .cmp-right { background:#0284c7; }
+
+    .verdict-banner {
+      background:#f0fdf4; border:1px solid #bbf7d0; border-left:4px solid var(--green);
+      border-radius:10px; padding:13px 15px; margin-bottom:14px; font-size:13px; line-height:1.55; color:#14532d;
+    }
+    .warn-banner {
+      background:#fffbeb; border:1px solid #fde68a; border-left:4px solid #f59e0b;
+      color:#92400e; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; line-height:1.45;
+    }
+
+    /* Interactive Tooltips (Desktop + Mobile Tap) */
+    .tip-btn {
+      display:inline-flex; align-items:center; justify-content:center;
+      width:15px; height:15px; border-radius:50%;
+      background:#e2e8f0; color:#334155;
+      border:1px solid #cbd5e1;
+      font-size:10px; font-weight:800; line-height:1;
+      cursor:pointer; vertical-align:middle; margin-left:3px;
+      text-transform:none; letter-spacing:0; padding:0;
+    }
+    .tip-btn:hover, .tip-btn:focus { background:var(--green); color:#fff; border-color:var(--green); outline:none; }
+    #tip-popover {
+      position:fixed; z-index:9999; max-width:310px; width:calc(100vw - 32px);
+      background:#1e293b; color:#f8fafc; border:1px solid #334155;
+      border-radius:10px; padding:12px 14px; font-size:12.5px; line-height:1.48;
+      box-shadow:0 12px 28px rgba(15,23,42,.35);
+    }
+    #tip-popover .tip-title { font-weight:700; color:#86efac; margin-bottom:5px; font-size:13px; }
+    #tip-popover .tip-close { float:right; background:none; border:none; color:#94a3b8; font-size:15px; cursor:pointer; padding:0 0 0 8px; }
 
     /* Modal Deep Dive */
-    .modal-backdrop { position:fixed; inset:0; background:rgba(4,8,15,.82); z-index:100; display:flex; align-items:center; justify-content:center; padding:16px; }
-    .modal { background:var(--panel); border:1px solid var(--border); border-radius:16px; max-width:980px; width:100%; max-height:92vh; overflow-y:auto; padding:20px; }
+    .modal-backdrop { position:fixed; inset:0; background:rgba(15,23,42,.65); z-index:100; display:flex; align-items:center; justify-content:center; padding:14px; }
+    .modal { background:#f8fafc; border:1px solid var(--border); border-radius:14px; max-width:980px; width:100%; max-height:92vh; overflow-y:auto; padding:18px; box-shadow:0 20px 50px rgba(15,23,42,.3); }
     .score-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; }
     @media (max-width:720px){ .score-grid { grid-template-columns:repeat(3,1fr); } }
-    .score-box { background:#0d1422; border:1px solid #1e2b42; border-radius:10px; padding:10px; text-align:center; }
+    .score-box { background:#fff; border:1px solid var(--border); border-radius:8px; padding:10px; text-align:center; }
+    .score-box.top1 { border-color:var(--green); background:#f0fdf4; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <span>TrueLine Analytics <span style="color:var(--accent);font-size:13px;">v2.3</span></span>
-      <span id="hdr-mode" class="badge info">...</span>
+      <span class="brand-dot"></span>
+      <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v2.5</span>
+      <span id="hdr-mode" class="hdr-pill green">...</span>
     </div>
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-      <span id="hdr-tokens" class="badge">LLM: 0</span>
-      <span id="hdr-user" class="badge">...</span>
-      <form method="post" action="/auth/logout" style="margin:0;"><button class="btn" type="submit">Выход</button></form>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span id="hdr-tokens" class="hdr-pill" title="Расход токенов ИИ за сегодня">ИИ: 0</span>
+      <span id="hdr-user" class="hdr-pill">...</span>
+      <form method="post" action="/auth/logout" style="margin:0;"><button class="btn-logout" type="submit">Выход</button></form>
     </div>
   </header>
 
   <nav>
-    <button id="tab-screener" class="tab active" onclick="switchTab('screener')">Скринер матчей</button>
-    <button id="tab-steam" class="tab" onclick="switchTab('steam')">Радар прогрузов и Валуев</button>
-    <button id="tab-truth" class="tab" onclick="switchTab('truth')">Лаборатория правдивости (Truth Audit)</button>
+    <button id="tab-screener" class="tab active" onclick="switchTab('screener')">Матчи и статистика</button>
+    <button id="tab-steam" class="tab" onclick="switchTab('steam')">Готовые прогнозы и прогрузы</button>
+    <button id="tab-truth" class="tab" onclick="switchTab('truth')">Проверка честности (Truth Audit)</button>
     <button id="tab-admin" class="tab hidden" onclick="switchTab('admin')">Админ и Диагностика</button>
   </nav>
 
   <main>
-    <!-- TAB 1: SCREENER -->
+    <!-- TAB 1: SCREENER (FootyStats Match Center style) -->
     <section id="view-screener">
-      <div class="card">
-        <div class="card-hdr">
-          <div class="card-title">Фильтры, сплиты Дома/Гости и серии (BIKBOT + FootyStats)</div>
-          <a class="btn" href="/api/screener/export.csv">Скачать матч-лист CSV/Excel</a>
+      <div class="summary-strip">
+        <div class="stat-tile">
+          <div class="stat-tile-lbl">Матчей в подборке</div>
+          <div id="kpi-total-matches" class="stat-tile-val mono">0</div>
         </div>
-        <div class="filters">
-          <label class="f">Окно старта
-            <select id="f-hours" onchange="loadScreener()">
-              <option value="6">Ближайшие 6ч</option>
-              <option value="24">24 часа</option>
-              <option value="48" selected>48 часов</option>
-              <option value="168">7 дней</option>
-            </select>
-          </label>
-          <label class="f">Подборка
-            <select id="f-preset" onchange="loadScreener()">
-              <option value="all">Все матчи</option>
-              <option value="value">Валуи (EV &ge; порога)</option>
-              <option value="high_btts">Высокий ОЗ (&ge; 58%)</option>
-              <option value="high_over25">Высокий ТБ 2.5 (&ge; 58%)</option>
-              <option value="home_edge">Перевес хозяев (&ge; 55%)</option>
-              <option value="ppg_edge">Разница PPG &ge; +0.6</option>
-              <option value="streaks">Активные серии (3+ игр)</option>
-            </select>
-          </label>
-          <label class="f">База расчёта
-            <select id="f-split" onchange="loadScreener()">
-              <option value="home_away">Хозяева дома / Гости в гостях</option>
-              <option value="all">Все матчи сезона</option>
-            </select>
-          </label>
-          <label class="f">Мин. EV%
-            <input id="f-ev" type="number" step="0.5" value="0" style="width:85px;" onchange="loadScreener()" />
-          </label>
-          <label class="f">Лига
-            <input id="f-league" type="text" placeholder="Premier League..." oninput="loadScreener()" />
-          </label>
-          <button class="btn btn-primary" onclick="loadScreener()">Применить</button>
+        <div class="stat-tile">
+          <div class="stat-tile-lbl">Найдено валуев (EV &ge; 3.5%)</div>
+          <div id="kpi-value-matches" class="stat-tile-val mono" style="color:var(--green);">0</div>
+        </div>
+        <div class="stat-tile blue">
+          <div class="stat-tile-lbl">Высокий шанс 3+ гола (&ge;58%)</div>
+          <div id="kpi-over25-matches" class="stat-tile-val mono">0</div>
+        </div>
+        <div class="stat-tile amber">
+          <div class="stat-tile-lbl">Высокий шанс ОЗ (&ge;58%)</div>
+          <div id="kpi-btts-matches" class="stat-tile-val mono">0</div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-hdr">
           <div>
-            <div class="card-title">Матчи и справедливые вероятности</div>
-            <div style="font-size:12px;color:var(--muted);margin-top:2px;">Нажмите на любой матч, чтобы открыть глубокую карточку (сплиты, точные счета, график прогрузов, травмы и AI-разбор)</div>
+            <div class="card-title">Фильтр будущих матчей (время по МСК)</div>
+            <div class="card-sub">Цветовые индикаторы как в FootyStats: зелёный — высокий показатель, жёлтый — средний, серый — низкий</div>
           </div>
-          <span id="screener-cnt" class="badge">0</span>
+          <a id="csv-export-link" class="btn" href="/api/screener/export.csv?league_group=top">Скачать в Excel (CSV)</a>
+        </div>
+        <div class="filters">
+          <label class="f">Лиги <button type="button" class="tip-btn" data-tip="league_group">?</button>
+            <select id="f-league-group" onchange="loadScreener()">
+              <option value="top" selected>Топ-лиги Европы и РФ</option>
+              <option value="verified">Только проверенные (для прогнозов)</option>
+              <option value="all">Все лиги мира</option>
+            </select>
+          </label>
+          <label class="f">Когда матч
+            <select id="f-hours" onchange="loadScreener()">
+              <option value="6">Ближайшие 6 часов</option>
+              <option value="24">Сегодня (24 часа)</option>
+              <option value="48" selected>Ближайшие 2 дня (48ч)</option>
+              <option value="168">Неделя (7 дней)</option>
+            </select>
+          </label>
+          <label class="f">Подборка <button type="button" class="tip-btn" data-tip="preset">?</button>
+            <select id="f-preset" onchange="loadScreener()">
+              <option value="all">Все матчи</option>
+              <option value="value">Только с перевесом модели (Валуи)</option>
+              <option value="high_btts">Высокий шанс «Обе забьют» (&ge; 58%)</option>
+              <option value="high_over25">Много голов: 3+ гола (&ge; 58%)</option>
+              <option value="home_edge">Сильные хозяева (П1 &ge; 55%)</option>
+              <option value="ppg_edge">Большой отрыв по очкам (PPG)</option>
+              <option value="streaks">Активные серии (3+ игр)</option>
+            </select>
+          </label>
+          <label class="f">Учёт поля <button type="button" class="tip-btn" data-tip="split_mode">?</button>
+            <select id="f-split" onchange="loadScreener()">
+              <option value="home_away">Хозяева дома / Гости в гостях</option>
+              <option value="all">Все матчи подряд</option>
+            </select>
+          </label>
+          <label class="f">Мин. перевес (EV%) <button type="button" class="tip-btn" data-tip="ev">?</button>
+            <input id="f-ev" type="number" step="0.5" value="0" style="width:90px;" onchange="loadScreener()" />
+          </label>
+          <label class="f">Поиск лиги
+            <input id="f-league" type="text" placeholder="Premier League..." oninput="loadScreener()" />
+          </label>
+          <button class="btn btn-primary" onclick="loadScreener()">Показать</button>
+        </div>
+      </div>
+
+      <div class="card" style="padding:0;overflow:hidden;">
+        <div class="card-hdr" style="padding:14px 18px 10px;margin:0;">
+          <div>
+            <div class="card-title">Ближайшие матчи и расчёт модели</div>
+            <div class="card-sub">Нажмите на <span class="tip-btn" style="pointer-events:none;">?</span> для простого объяснения любого показателя, или кликните по матчу для глубокого разбора</div>
+          </div>
+          <span id="screener-cnt" class="badge ok">0 матчей</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Старт (UTC)</th><th>Лига</th><th>Матч</th><th>PPG (Д/Г)</th>
-                <th>Форма (5)</th><th>&lambda; xG</th><th>П1 / Х / П2 (%)</th>
-                <th>ТБ2.5 / ОЗ</th><th>Лучший Валуй</th><th>Серии</th>
+                <th>МСК</th>
+                <th>Матч</th>
+                <th>PPG <button type="button" class="tip-btn" data-tip="ppg">?</button></th>
+                <th>Форма (5) <button type="button" class="tip-btn" data-tip="form">?</button></th>
+                <th>Ожид. голы <button type="button" class="tip-btn" data-tip="xg">?</button></th>
+                <th>П1 / Х / П2 <button type="button" class="tip-btn" data-tip="probs_1x2">?</button></th>
+                <th>ТБ 2.5 <button type="button" class="tip-btn" data-tip="totals">?</button></th>
+                <th>ОЗ <button type="button" class="tip-btn" data-tip="totals">?</button></th>
+                <th>Сигнал модели <button type="button" class="tip-btn" data-tip="signal">?</button></th>
+                <th>Серии <button type="button" class="tip-btn" data-tip="streaks">?</button></th>
               </tr>
             </thead>
             <tbody id="screener-body"></tbody>
@@ -151,15 +407,26 @@
     <section id="view-steam" class="hidden">
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">Активные теневые сигналы, валуи и прогрузы линии</div>
+          <div>
+            <div class="card-title">Отобранные прогнозы на ближайшие матчи</div>
+            <div class="card-sub">Сюда попадают только будущие матчи, где модель нашла математический перевес над букмекером (+3.5%..+15%)</div>
+          </div>
           <button class="btn" onclick="loadSteam()">Обновить</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Портфель</th><th>Матч</th><th>Рынок</th><th>Кэф</th><th>Модель</th>
-                <th>EV%</th><th>Прогруз</th><th>Келли</th><th>ИИ</th><th>SHA-256</th>
+                <th>Стратегия <button type="button" class="tip-btn" data-tip="portfolio">?</button></th>
+                <th>Старт (МСК)</th>
+                <th>Матч</th>
+                <th>Прогноз</th>
+                <th>Кэф БК</th>
+                <th>Шанс модели</th>
+                <th>Перевес (EV) <button type="button" class="tip-btn" data-tip="ev">?</button></th>
+                <th>Движ. кэфа <button type="button" class="tip-btn" data-tip="steam">?</button></th>
+                <th>Доля банка <button type="button" class="tip-btn" data-tip="kelly">?</button></th>
+                <th>ИИ <button type="button" class="tip-btn" data-tip="ai_verdict">?</button></th>
               </tr>
             </thead>
             <tbody id="steam-body"></tbody>
@@ -173,12 +440,13 @@
       <div class="card">
         <div class="card-hdr">
           <div>
-            <div class="card-title">Proof-of-Truth: живой аудит A/B и криптографическая цепь</div>
-            <div style="font-size:12px;color:var(--muted);margin-top:4px;">Целостность SHA-256 + сравнение Brier Score, CLV, Flat Yield и p-value</div>
+            <div class="card-title">Проверка честности моделей (A/B сравнение 3 стратегий)</div>
+            <div class="card-sub">Все прогнозы фиксируются до стартового свистка и защищены криптографической цепью SHA-256</div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <span id="chain-badge" class="badge">Проверка цепи...</span>
-            <button class="btn" onclick="loadTruth()">Обновить аудит</button>
+            <button type="button" class="tip-btn" data-tip="sha256">?</button>
+            <button class="btn" onclick="loadTruth()">Обновить</button>
           </div>
         </div>
         <div id="portfolios-grid" class="grid-3"></div>
@@ -188,8 +456,8 @@
       <div class="card">
         <div class="card-hdr">
           <div>
-            <div class="card-title">Walk-Forward бэктестер на реальных сезонах SStats.net (Zero-Leakage)</div>
-            <div style="font-size:12px;color:var(--muted);margin-top:3px;">Строгий хронологический прогон без заглядывания в будущее: показывает реальный Brier Score против БК и отсеивает убыточные лиги</div>
+            <div class="card-title">Проверка модели на прошлых сезонах (Бэктестер без подглядывания) <button type="button" class="tip-btn" data-tip="backtest">?</button></div>
+            <div class="card-sub">Прогоняет формулу по реальным завершённым матчам прошлых лет тур за туром, чтобы проверить её точность на истории</div>
           </div>
         </div>
         <div class="filters">
@@ -201,7 +469,7 @@
               <option value="2023">2023</option>
             </select>
           </label>
-          <label class="f">Лиги (SStats)
+          <label class="f">Лиги
             <select id="bt-league">
               <option value="TOP5" selected>Топ-5 Европы (до 2000 матчей)</option>
               <option value="TOP4_NOBL">Топ-4 без Бундеслиги (PL/SA/LL/L1)</option>
@@ -217,30 +485,30 @@
               <option value="ALL">Все лиги подряд</option>
             </select>
           </label>
-          <label class="f">Мин. EV%
-            <input id="bt-ev" type="number" step="0.5" value="3.5" style="width:80px;" />
+          <label class="f">Мин. перевес % <button type="button" class="tip-btn" data-tip="ev">?</button>
+            <input id="bt-ev" type="number" step="0.5" value="3.5" style="width:85px;" />
           </label>
-          <label class="f">Макс. EV% (шум)
+          <label class="f">Макс. перевес % <button type="button" class="tip-btn" data-tip="max_ev">?</button>
             <input id="bt-max-ev" type="number" step="1.0" value="15.0" style="width:85px;" />
           </label>
           <label class="f">Макс. кэф
             <input id="bt-max-odds" type="number" step="0.2" value="5.5" style="width:80px;" />
           </label>
-          <label class="f">Прогрев (туров)
+          <label class="f">Прогрев (туров) <button type="button" class="tip-btn" data-tip="warmup">?</button>
             <input id="bt-min-m" type="number" value="5" min="2" max="15" style="width:85px;" />
           </label>
-          <button id="btn-bt-sstats" class="btn btn-primary" onclick="runSstatsBacktest(this)">Запустить реальный SStats бэктест</button>
+          <button id="btn-bt-sstats" class="btn btn-primary" onclick="runSstatsBacktest(this)">Запустить проверку сезона</button>
           <button class="btn" onclick="runDemoBacktest()">Демо-сезон (офлайн)</button>
         </div>
 
         <div id="backtest-result" class="hidden" style="margin-top:16px;">
           <div class="card-hdr" style="margin-bottom:10px;">
-            <div class="card-title" id="bt-title">Результат бэктеста</div>
+            <div class="card-title" id="bt-title">Результат проверки</div>
             <span id="bt-status" class="badge info"></span>
           </div>
           <div id="bt-summary" class="grid-2" style="margin-bottom:14px;"></div>
-          <div id="bt-equity-wrap" class="card" style="background:#0f1625;margin-bottom:14px;">
-            <div style="font-weight:700;margin-bottom:8px;">Кривая теневого PnL флэтом (в юнитах)</div>
+          <div id="bt-equity-wrap" class="card" style="background:var(--card-soft);margin-bottom:14px;">
+            <div style="font-weight:700;margin-bottom:8px;">График прибыли ровной ставкой (в условных единицах) <button type="button" class="tip-btn" data-tip="yield">?</button></div>
             <div id="bt-equity-svg"></div>
           </div>
           <div id="bt-leagues-wrap" class="table-wrap"></div>
@@ -248,13 +516,13 @@
       </div>
 
       <div class="card">
-        <div class="card-hdr"><div class="card-title">Неизменяемый журнал прогнозов (последние 40)</div></div>
+        <div class="card-hdr"><div class="card-title">Журнал зафиксированных прогнозов (последние 40)</div></div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>ID</th><th>Портфель</th><th>Матч</th><th>Выбор</th><th>Кэф</th>
-                <th>Модель</th><th>CLV%</th><th>Статус</th><th>PnL (u)</th><th>SHA-256</th>
+                <th>ID</th><th>Стратегия</th><th>Матч</th><th>Прогноз</th><th>Кэф</th>
+                <th>Шанс</th><th>CLV% <button type="button" class="tip-btn" data-tip="clv">?</button></th><th>Итог</th><th>Прибыль (u)</th><th>Подпись</th>
               </tr>
             </thead>
             <tbody id="ledger-body"></tbody>
@@ -267,14 +535,14 @@
     <section id="view-admin" class="hidden">
       <div class="grid-2">
         <div class="card">
-          <div class="card-hdr"><div class="card-title">Шлюз доступа и инвайты</div></div>
+          <div class="card-hdr"><div class="card-title">Управление доступом и фильтрами</div></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-            <button class="btn" onclick="setMode('CLOSED_BETA')">Включить CLOSED_BETA</button>
-            <button class="btn btn-primary" onclick="setMode('PUBLIC')">Открыть PUBLIC</button>
+            <button class="btn" onclick="setMode('CLOSED_BETA')">Включить закрытую бету</button>
+            <button class="btn btn-primary" onclick="setMode('PUBLIC')">Открыть публичный доступ</button>
             <button class="btn" onclick="syncNow(this)">Синхронизировать SStats сейчас</button>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px;background:#0f1625;border:1px solid #1e2a40;border-radius:10px;">
-            <span style="font-size:12px;"><b>Фильтр Shadow A/B/C:</b> <span id="adm-shadow-filter" class="badge info">...</span></span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px 12px;background:var(--card-soft);border:1px solid var(--border);border-radius:8px;">
+            <span style="font-size:12.5px;"><b>Фильтр прогнозов Shadow A/B/C:</b> <span id="adm-shadow-filter" class="badge info">...</span></span>
             <button class="btn" onclick="setShadowFilter(true)">Только Топ-лиги</button>
             <button class="btn" onclick="setShadowFilter(false)">Все взрослые лиги</button>
           </div>
@@ -298,23 +566,221 @@
   <!-- MATCH DEEP DIVE MODAL -->
   <div id="match-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal()">
     <div class="modal">
-      <div class="card-hdr">
+      <div class="card-hdr" style="background:#fff;padding:14px 16px;border-radius:10px;border:1px solid var(--border);">
         <div>
-          <div id="mm-title" style="font-size:20px;font-weight:800;">Загрузка...</div>
-          <div id="mm-sub" style="font-size:12px;color:var(--muted);margin-top:3px;"></div>
+          <div id="mm-title" style="font-size:20px;font-weight:800;color:#0f172a;">Загрузка...</div>
+          <div id="mm-sub" style="font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.45;"></div>
         </div>
         <div style="display:flex;gap:8px;">
           <button id="mm-ai-btn" class="btn btn-primary" onclick="runMatchAiReview()">AI-разбор матча</button>
           <button class="btn" onclick="closeModal()">Закрыть</button>
         </div>
       </div>
-      <div id="mm-ai-box" class="card hidden" style="background:#0d1a2d;border-color:rgba(56,189,248,.4);"></div>
+      <div id="mm-ai-box" class="card hidden" style="background:#f0f9ff;border-color:#7dd3fc;"></div>
       <div id="mm-content"></div>
     </div>
   </div>
 
+  <!-- FLOATING TOOLTIP POPOVER -->
+  <div id="tip-popover" class="hidden">
+    <button type="button" class="tip-close" onclick="hideTip()">&times;</button>
+    <div id="tip-title" class="tip-title"></div>
+    <div id="tip-body"></div>
+  </div>
+
   <script>
     let currentModalMatchId = null;
+
+    // ---------- GLOSSARY OF SIMPLE RUSSIAN TOOLTIPS ----------
+    const TIPS = {
+      league_group: {
+        t: 'Фильтр по лигам',
+        b: '«Топ-лиги Европы и РФ» — только крупные чемпионаты (АПЛ, Ла Лига, Серия А, Бундеслига, Лига 1, ЛЧ, ЛЕ, РПЛ и др.), где полная статистика. «Только проверенные» — лиги, показавшие плюс в тестах.'
+      },
+      preset: {
+        t: 'Готовая подборка',
+        b: 'Быстрый отбор интересных матчей: только игры с перевесом модели над букмекером (Валуи) или матчи с высоким шансом на голы.'
+      },
+      split_mode: {
+        t: 'Учёт своего и чужого поля',
+        b: 'В режиме «Хозяева дома / Гости в гостях» для хозяев берутся только их домашние матчи, а для гостей — только выездные. Это точнее, так как многие клубы дома играют сильнее.'
+      },
+      ppg: {
+        t: 'Очки за игру (PPG)',
+        b: 'Сколько очков в среднем команда набирает за 1 матч (3 за победу, 1 за ничью, 0 за поражение). Зелёный (≥1.8) — уровень лидера, жёлтый (1.1–1.79) — середняк, красный (<1.1) — аутсайдер.'
+      },
+      form: {
+        t: 'Форма (последние 5 игр)',
+        b: 'Результаты последних матчей слева направо (самый правый — последний): зелёный В — победа, жёлтый Н — ничья, красный П — поражение.'
+      },
+      xg: {
+        t: 'Ожидаемые голы (λ / xG)',
+        b: 'Сколько голов в среднем модель ожидает от хозяев и от гостей в этом матче. Считается по атаке/обороне, xG и рейтингу силы команд.'
+      },
+      probs_1x2: {
+        t: 'Вероятности исхода (П1 / Х / П2)',
+        b: 'Расчётные шансы в процентах: П1 — победа хозяев, Х — ничья, П2 — победа гостей. В сумме всегда 100%.'
+      },
+      totals: {
+        t: 'ТБ 2.5 (3+ гола) и ОЗ (Обе забьют)',
+        b: 'ТБ 2.5 — шанс, что в матче будет 3 и более голов. ОЗ — шанс, что забьют обе команды. Зелёная плашка (≥60%) — высокий потенциал на голы.'
+      },
+      signal: {
+        t: 'Сигнал модели (Валуй)',
+        b: 'Появляется только тогда, когда букмекер даёт коэффициент выгоднее, чем честный расчёт модели (перевес +3.5%..+15%). Если сигнала нет — цена у букмекера справедливая.'
+      },
+      streaks: {
+        t: 'Активные серии',
+        b: 'Устойчивые тренды команды в последних матчах: например, 3+ побед подряд, 3+ матчей с голами обеих команд или 3+ «сухих» игр.'
+      },
+      ev: {
+        t: 'Перевес модели (EV%)',
+        b: 'Математическое преимущество над коэффициентом букмекера. Пример: модель даёт шанс 55% (честный кэф 1.82), а букмекер даёт 2.00 — перевес +10%.'
+      },
+      max_ev: {
+        t: 'Потолок перевеса (защита от шума)',
+        b: 'Если модель видит огромный перевес (+20% и выше), чаще всего это скрытая травма лидера или нехватка данных. Потолок 15% отсекает такие ловушки.'
+      },
+      portfolio: {
+        t: 'Три стратегии (A/B тест)',
+        b: 'Shadow A — только математика (0 токенов). Shadow B — математика + проверка движения кэфа. Shadow C — дополнительно ИИ проверяет травмы и новости СМИ.'
+      },
+      steam: {
+        t: 'Движение кэфа (Прогруз)',
+        b: 'Как изменился коэффициент с момента открытия линии. «▼ падение» означает, что рынок грузит на этот исход (кэф падает).'
+      },
+      kelly: {
+        t: 'Рекомендуемая доля (Келли)',
+        b: 'Условный процент от виртуального банка (макс. 3%), который математика советует выделять на этот сигнал с учётом перевеса и риска.'
+      },
+      ai_verdict: {
+        t: 'Вердикт ИИ-аналитика',
+        b: 'ИИ проверяет травмы и свежие новости: BET — ловушек нет, сигнал подтверждён; VETO — найден риск (травма лидера, ротация), сигнал отменён.'
+      },
+      sha256: {
+        t: 'Криптографическая цепь SHA-256',
+        b: 'Каждый прогноз подписывается хеш-кодом до начала матча и связывается с предыдущим. При любой попытке подправить старую запись цепь покраснеет.'
+      },
+      yield: {
+        t: 'Доходность (Yield%) и Прибыль (u)',
+        b: 'Прибыль в условных единицах (1u = 1 ровная ставка). Yield% — процент прибыли от всех сделанных прогнозов.'
+      },
+      brier: {
+        t: 'Точность прогнозов (Brier Score)',
+        b: 'Оценка точности вероятностей от 0 до 1. ЧЕМ МЕНЬШЕ ЧИСЛО — ТЕМ ТОЧНЕЕ. Цель — чтобы число нашей модели было меньше (или на уровне) числа букмекера.'
+      },
+      clv: {
+        t: 'Опережение линии закрытия (CLV%)',
+        b: 'Сравнивает кэф в момент прогноза с кэфом за 15 минут до начала игры. Если CLV > 0%, значит рынок позже согласился с нашей моделью.'
+      },
+      pvalue: {
+        t: 'Проверка на случайность (p-value)',
+        b: 'Вероятность, что полученный плюс — просто везение. Чем меньше число, тем надёжнее результат (< 0.05 считается доказанным).'
+      },
+      calibration: {
+        t: 'Калибровка вероятностей',
+        b: 'Если модель давала шанс 50–60%, то в реальности такие исходы должны сбываться примерно в 50–60% случаев. Чем ближе «Факт» к «Прогнозу», тем точнее модель.'
+      },
+      glicko: {
+        t: 'Рейтинг силы (Glicko-2)',
+        b: 'Объективный рейтинг уровня команды с учётом силы её соперников (средний ~1500). 1650 заметно сильнее 1450.'
+      },
+      top_scores: {
+        t: 'Топ-6 вероятных счетов',
+        b: 'Из 81 возможного счёта (0:0..8:8) показаны 6 самых вероятных. Даже самый частый счёт в футболе обычно имеет шанс около 10–13%.'
+      },
+      markets_tbl: {
+        t: 'Сравнение модели и букмекера',
+        b: '«Шанс модели» — наш расчёт; «Мнение БК» — оценка букмекера без комиссии; «Честный кэф» — справедливая цена. Если «Кэф БК» выше «Честного кэфа», появляется зелёный плюс EV%.'
+      },
+      backtest: {
+        t: 'Проверка на прошлых сезонах',
+        b: 'Модель идёт по календарю прошлого сезона строго по порядку и не знает будущих результатов. Честный способ проверить формулу на истории.'
+      },
+      warmup: {
+        t: 'Прогрев (минимум туров)',
+        b: 'Сколько матчей команда должна сыграть с начала сезона, прежде чем модель начнёт делать прогнозы на её игры (обычно 5 туров).'
+      }
+    };
+
+    function showTip(key, anchorEl){
+      const t = TIPS[key];
+      if(!t) return;
+      const pop = document.getElementById('tip-popover');
+      document.getElementById('tip-title').textContent = t.t;
+      document.getElementById('tip-body').textContent = t.b;
+      pop.classList.remove('hidden');
+
+      const rect = anchorEl.getBoundingClientRect();
+      const pw = pop.offsetWidth;
+      const ph = pop.offsetHeight;
+      let left = rect.left + window.scrollX - pw / 2 + rect.width / 2;
+      left = Math.max(12, Math.min(window.innerWidth - pw - 12, left));
+      let top = rect.bottom + 8;
+      if(top + ph > window.innerHeight - 12){
+        top = Math.max(12, rect.top - ph - 8);
+      }
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
+    }
+
+    function hideTip(){ document.getElementById('tip-popover').classList.add('hidden'); }
+
+    document.addEventListener('click', (e)=>{
+      const btn = e.target.closest('.tip-btn');
+      if(btn){
+        e.preventDefault(); e.stopPropagation();
+        showTip(btn.getAttribute('data-tip'), btn);
+        return;
+      }
+      if(!e.target.closest('#tip-popover')) hideTip();
+    });
+
+    // ---------- FOOTYSTATS HEATMAP HELPERS ----------
+    function pctPill(val){
+      const cls = val >= 60 ? 'pct-high' : (val >= 48 ? 'pct-mid' : 'pct-low');
+      return `<span class="pct-pill ${cls}">${val}%</span>`;
+    }
+
+    function ppgPill(val){
+      if(val === null || val === undefined) return '<span style="color:var(--muted)">—</span>';
+      const cls = val >= 1.8 ? 'ppg-good' : (val >= 1.1 ? 'ppg-avg' : 'ppg-bad');
+      return `<span class="ppg-pill ${cls}">${Number(val).toFixed(2)}</span>`;
+    }
+
+    function fmtMarket(market, sel){
+      const map = {
+        '1X2:HOME': 'П1 (Хозяева)',
+        '1X2:DRAW': 'Х (Ничья)',
+        '1X2:AWAY': 'П2 (Гости)',
+        'OU_2_5:OVER': 'ТБ 2.5 (3+ гола)',
+        'OU_2_5:UNDER': 'ТМ 2.5 (0–2 гола)',
+        'BTTS:YES': 'Обе забьют: Да',
+        'BTTS:NO': 'Обе забьют: Нет',
+      };
+      return map[`${market}:${sel}`] || `${market}: ${sel}`;
+    }
+
+    function fmtStatus(st){
+      if(st === 'PENDING') return 'Ожидает';
+      if(st === 'WON') return 'Прошёл';
+      if(st === 'LOST') return 'Не прошёл';
+      return st;
+    }
+
+    function fmtTrust(st){
+      if(st === 'CALIBRATING') return 'Сбор базы';
+      if(st === 'PRELIMINARY') return 'Предварительно';
+      if(st === 'VERIFIED') return 'Подтверждено';
+      if(st === 'FAILED') return 'Не пройдено';
+      return st;
+    }
+
+    function renderFormDots(arr){
+      if(!arr || !arr.length) return '<span style="color:var(--muted)">—</span>';
+      const lbl = {W:'В', D:'Н', L:'П'};
+      return '<span class="form-dots">' + arr.map(c=>`<span class="dot ${c}">${lbl[c] || c}</span>`).join('') + '</span>';
+    }
 
     async function api(url, opts={}){
       const r = await fetch(url, opts);
@@ -325,6 +791,7 @@
     }
 
     function switchTab(name){
+      hideTip();
       ['screener','steam','truth','admin'].forEach(t=>{
         document.getElementById('view-'+t).classList.toggle('hidden', t!==name);
         document.getElementById('tab-'+t).classList.toggle('active', t===name);
@@ -335,17 +802,12 @@
       if(name==='admin') { loadInvites(); runHealth(); }
     }
 
-    function renderFormDots(arr){
-      if(!arr || !arr.length) return '<span style="color:var(--muted)">—</span>';
-      return '<span class="form-dots">' + arr.map(c=>`<span class="dot ${c}">${c}</span>`).join('') + '</span>';
-    }
-
     async function init(){
       const me = await api('/api/me');
       if(!me) return;
       document.getElementById('hdr-user').textContent = `${me.user.email} (${me.user.role})`;
-      document.getElementById('hdr-mode').textContent = me.access_mode;
-      document.getElementById('hdr-tokens').textContent = `LLM: ${me.llm_tokens_today}/${me.llm_tokens_limit}`;
+      document.getElementById('hdr-mode').textContent = me.access_mode === 'CLOSED_BETA' ? 'ЗАКРЫТАЯ БЕТА' : 'ПУБЛИЧНЫЙ';
+      document.getElementById('hdr-tokens').textContent = `ИИ: ${me.llm_tokens_today}/${me.llm_tokens_limit}`;
       const sfEl = document.getElementById('adm-shadow-filter');
       if(sfEl) sfEl.textContent = me.shadow_top_leagues_only ? 'ТОЛЬКО ТОП-ЛИГИ' : 'ВСЕ ВЗРОСЛЫЕ ЛИГИ';
       if(me.user.role === 'ADMIN') document.getElementById('tab-admin').classList.remove('hidden');
@@ -353,37 +815,73 @@
     }
 
     async function loadScreener(){
+      const lgGroup = document.getElementById('f-league-group').value;
       const hours = document.getElementById('f-hours').value;
       const preset = document.getElementById('f-preset').value;
       const split = document.getElementById('f-split').value;
       const ev = document.getElementById('f-ev').value || 0;
       const league = encodeURIComponent(document.getElementById('f-league').value || '');
-      const data = await api(`/api/screener?hours=${hours}&preset=${preset}&split_mode=${split}&min_ev=${ev}&league=${league}`);
+      document.getElementById('csv-export-link').href = `/api/screener/export.csv?hours=${hours}&league_group=${lgGroup}`;
+
+      const data = await api(`/api/screener?hours=${hours}&league_group=${lgGroup}&preset=${preset}&split_mode=${split}&min_ev=${ev}&league=${league}`);
       if(!data) return;
-      document.getElementById('screener-cnt').textContent = `${data.count} матчей`;
+
+      const list = data.matches || [];
+      document.getElementById('screener-cnt').textContent = `${list.length} матчей`;
+      document.getElementById('kpi-total-matches').textContent = list.length;
+      document.getElementById('kpi-value-matches').textContent = list.filter(m => m.best_signal && m.best_signal.ev_pct >= 3.5).length;
+      document.getElementById('kpi-over25-matches').textContent = list.filter(m => m.p_over_25 >= 58).length;
+      document.getElementById('kpi-btts-matches').textContent = list.filter(m => m.p_btts_yes >= 58).length;
+
       const tbody = document.getElementById('screener-body');
-      if(!data.matches.length){
-        tbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:24px;">Нет матчей по фильтру. В админке нажмите «Синхронизировать SStats сейчас».</td></tr>';
+      if(!list.length){
+        tbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:28px;">По выбранному фильтру матчей нет. Увеличьте окно времени (например, 7 дней) или выберите «Все лиги мира».</td></tr>';
         return;
       }
-      tbody.innerHTML = data.matches.map(m=>{
-        const s = m.best_signal;
-        const sigHtml = s ? `<span class="badge ok">${s.market}:${s.selection} @${s.odds} (+${s.ev_pct}%)</span>` : '<span class="badge">—</span>';
-        const ppgTxt = (m.home_ppg !== null || m.away_ppg !== null) ? `${m.home_ppg ?? '—'} / ${m.away_ppg ?? '—'}` : '—';
-        const streaksHtml = (m.streaks || []).slice(0,2).map(st=>`<span class="streak-tag">${st}</span>`).join('') || '<span style="color:var(--muted)">—</span>';
-        return `<tr class="clickable" onclick="openMatchModal(${m.id})">
-          <td class="mono">${m.kickoff_at.slice(5,16).replace('T',' ')}</td>
-          <td>${m.league}</td>
-          <td><b>${m.home_team}</b> — ${m.away_team}</td>
-          <td class="mono">${ppgTxt}</td>
-          <td>${renderFormDots(m.home_form)} <span style="color:var(--muted)">/</span> ${renderFormDots(m.away_form)}</td>
-          <td class="mono">${m.lambda_home.toFixed(2)} / ${m.lambda_away.toFixed(2)}</td>
-          <td class="mono">${m.p_home} / ${m.p_draw} / ${m.p_away}</td>
-          <td class="mono">${m.p_over_25}% / ${m.p_btts_yes}%</td>
-          <td>${sigHtml}</td>
-          <td>${streaksHtml}</td>
-        </tr>`;
-      }).join('');
+
+      // Group matches by League (FootyStats signature look)
+      const byLeague = {};
+      list.forEach(m => {
+        const key = m.country ? `${m.country} • ${m.league}` : m.league;
+        if(!byLeague[key]) byLeague[key] = [];
+        byLeague[key].push(m);
+      });
+
+      let html = '';
+      Object.entries(byLeague).forEach(([lgName, rows]) => {
+        html += `<tr class="league-divider"><td colspan="10">${lgName} <span style="color:var(--muted);font-weight:600;margin-left:6px;">(${rows.length})</span></td></tr>`;
+        rows.forEach(m => {
+          const s = m.best_signal;
+          const sigHtml = (s && s.ev_pct >= 3.5)
+            ? `<span class="badge ok">${fmtMarket(s.market, s.selection)} @${s.odds} (+${s.ev_pct}%)</span>`
+            : '<span class="badge">Нет перевеса</span>';
+          const streaksHtml = (m.streaks || []).slice(0,2).map(st=>`<span class="streak-tag">${st}</span>`).join('') || '<span style="color:var(--muted)">—</span>';
+          const lowTag = m.low_data ? ' <span class="badge warn" title="Меньше 5 недавних игр">Мало данных</span>' : '';
+          html += `<tr class="clickable" onclick="openMatchModal(${m.id})">
+            <td class="mono" style="color:var(--muted);font-size:12px;">${m.kickoff_msk}</td>
+            <td>
+              <div class="match-teams">
+                <span class="t-home">${m.home_team}${lowTag}</span>
+                <span class="t-away">${m.away_team}</span>
+              </div>
+            </td>
+            <td>${ppgPill(m.home_ppg)} <span style="color:var(--muted)">/</span> ${ppgPill(m.away_ppg)}</td>
+            <td>
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <div>${renderFormDots(m.home_form)}</div>
+                <div>${renderFormDots(m.away_form)}</div>
+              </div>
+            </td>
+            <td class="mono" style="font-weight:700;">${m.lambda_home.toFixed(2)} : ${m.lambda_away.toFixed(2)}</td>
+            <td class="mono">${m.p_home}% / ${m.p_draw}% / ${m.p_away}%</td>
+            <td>${pctPill(m.p_over_25)}</td>
+            <td>${pctPill(m.p_btts_yes)}</td>
+            <td>${sigHtml}</td>
+            <td>${streaksHtml}</td>
+          </tr>`;
+        });
+      });
+      tbody.innerHTML = html;
     }
 
     async function loadSteam(){
@@ -391,30 +889,31 @@
       if(!data) return;
       const tbody = document.getElementById('steam-body');
       if(!data.signals.length){
-        tbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:24px;">Пока нет активных предматчевых сигналов.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:28px;">Пока нет активных прогнозов на ближайшие матчи. Они появятся автоматически, как только модель найдёт перевес в Топ-лигах.</td></tr>';
         return;
       }
       tbody.innerHTML = data.signals.map(s=>`<tr class="clickable" onclick="openMatchModal(${s.match_id})">
         <td><span class="badge info">${s.portfolio}</span></td>
-        <td><b>${s.match_label}</b><div style="font-size:11px;color:var(--muted)">${s.league}</div></td>
-        <td class="mono">${s.market} → ${s.selection}</td>
-        <td class="mono">${s.odds}</td>
+        <td class="mono" style="color:var(--muted);font-size:12px;">${s.kickoff_msk || s.kickoff_at.slice(5,16)}</td>
+        <td><b>${s.match_label}</b><div style="font-size:11.5px;color:var(--muted)">${s.league}</div></td>
+        <td><span class="badge ok">${fmtMarket(s.market, s.selection)}</span></td>
+        <td class="mono" style="font-weight:700;">${s.odds}</td>
         <td class="mono">${s.model_prob_pct}%</td>
-        <td class="mono" style="color:var(--ok);">+${s.ev_pct}%</td>
+        <td class="mono" style="color:var(--green);font-weight:800;">+${s.ev_pct}%</td>
         <td class="mono">${s.steam_drop_pct > 0 ? '▼ '+s.steam_drop_pct+'%' : s.steam_drop_pct+'%'}</td>
         <td class="mono">${s.kelly_pct}%</td>
         <td><span class="badge">${s.ai_verdict}</span></td>
-        <td class="mono" style="font-size:11px;">${s.hash_short}</td>
       </tr>`).join('');
     }
 
-    // ---------- MATCH DEEP DIVE MODAL ----------
+    // ---------- MATCH DEEP DIVE MODAL (FootyStats H2H Comparison Style) ----------
     function closeModal(){
+      hideTip();
       document.getElementById('match-modal').classList.add('hidden');
       currentModalMatchId = null;
     }
 
-    function buildSvgLineChart(points, color='#38bdf8', height=110){
+    function buildSvgLineChart(points, color='#16a34a', height=110){
       if(!points || points.length < 2) return '<div style="font-size:12px;color:var(--muted)">Недостаточно снимков для графика (накапливаются каждые 10 мин)</div>';
       const w = 520, pad = 12;
       const ys = points.map(p=>p.y);
@@ -425,14 +924,34 @@
         const y = height - pad - ((p.y - minY) / span) * (height - pad*2);
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       }).join(' ');
-      return `<svg viewBox="0 0 ${w} ${height}" style="width:100%;height:${height}px;background:#0a101b;border-radius:8px;border:1px solid #1e2a40;">
-        <polyline fill="none" stroke="${color}" stroke-width="2.2" points="${coords}" />
-        <text x="${pad}" y="14" fill="#8fa3c0" font-size="10">Max: ${maxY.toFixed(2)}</text>
-        <text x="${pad}" y="${height-4}" fill="#8fa3c0" font-size="10">Min: ${minY.toFixed(2)}</text>
+      return `<svg viewBox="0 0 ${w} ${height}" style="width:100%;height:${height}px;background:#fff;border-radius:8px;border:1px solid var(--border);">
+        <polyline fill="none" stroke="${color}" stroke-width="2.4" points="${coords}" />
+        <text x="${pad}" y="14" fill="#64748b" font-size="10" font-weight="600">Макс: ${maxY.toFixed(2)}</text>
+        <text x="${pad}" y="${height-4}" fill="#64748b" font-size="10" font-weight="600">Мин: ${minY.toFixed(2)}</text>
       </svg>`;
     }
 
+    function buildCompareBar(label, leftVal, rightVal, suffix=''){
+      const l = Number(leftVal || 0);
+      const r = Number(rightVal || 0);
+      const tot = Math.max(l + r, 0.01);
+      const lp = Math.round((l / tot) * 100);
+      const rp = 100 - lp;
+      return `<div class="cmp-row">
+        <div class="cmp-labels">
+          <span class="mono" style="color:var(--green-txt);">${leftVal !== null && leftVal !== undefined ? l + suffix : '—'}</span>
+          <span style="color:var(--muted);font-weight:600;">${label}</span>
+          <span class="mono" style="color:var(--blue-txt);">${rightVal !== null && rightVal !== undefined ? r + suffix : '—'}</span>
+        </div>
+        <div class="cmp-track">
+          <div class="cmp-left" style="width:${lp}%"></div>
+          <div class="cmp-right" style="width:${rp}%"></div>
+        </div>
+      </div>`;
+    }
+
     async function openMatchModal(matchId){
+      hideTip();
       currentModalMatchId = matchId;
       document.getElementById('match-modal').classList.remove('hidden');
       document.getElementById('mm-ai-box').classList.add('hidden');
@@ -446,89 +965,105 @@
       const as_ = (d.splits && d.splits.away) || {};
 
       document.getElementById('mm-title').textContent = `${m.home_team} — ${m.away_team}`;
-      document.getElementById('mm-sub').textContent = `${m.league} (${m.country}) · Старт UTC: ${m.kickoff_at.slice(0,16).replace('T',' ')} · Судья: ${m.referee || 'не указан'} · Glicko-2: ${m.home_glicko ?? '—'} vs ${m.away_glicko ?? '—'}`;
+      document.getElementById('mm-sub').innerHTML = `${m.league} (${m.country}) · Старт: <b>${m.kickoff_msk}</b> · Судья: ${m.referee || 'не указан'} · Рейтинг силы (Glicko-2) <button type="button" class="tip-btn" data-tip="glicko">?</button>: <b>${m.home_glicko ? Math.round(m.home_glicko) : '—'}</b> vs <b>${m.away_glicko ? Math.round(m.away_glicko) : '—'}</b>`;
 
-      const splitsHtml = `
-        <div class="grid-2" style="margin-bottom:14px;">
-          <div class="card" style="margin:0;background:#0f1625;">
-            <div style="font-weight:700;margin-bottom:8px;">${m.home_team} (Дома / Всего)</div>
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-lbl">PPG (Дома / Все)</div><div class="kpi-val mono">${hs.ppg_home ?? '—'} / ${hs.ppg_all ?? '—'}</div></div>
-              <div class="kpi"><div class="kpi-lbl">Голы дома (Заб / Проп)</div><div class="kpi-val mono">${hs.gf_home ?? '—'} / ${hs.ga_home ?? '—'}</div></div>
-              <div class="kpi"><div class="kpi-lbl">ОЗ% / ТБ2.5% (Дома)</div><div class="kpi-val mono" style="font-size:15px;">${hs.btts_home ?? '—'}% / ${hs.over25_home ?? '—'}%</div></div>
-              <div class="kpi"><div class="kpi-lbl">Ожидаемые голы (&lambda;)</div><div class="kpi-val mono" style="color:var(--accent);">${m.lambda_home.toFixed(2)}</div></div>
-            </div>
-            <div style="margin-top:10px;font-size:12px;">Форма (5): ${renderFormDots(hs.form5)}</div>
-            <div style="margin-top:6px;">${(hs.streaks || []).map(s=>`<span class="streak-tag">${s}</span>`).join('')}</div>
+      const m1x2 = (d.markets || []).filter(x => x.market === '1X2');
+      const pHome = (m1x2.find(x=>x.selection==='HOME') || {}).model_prob_pct || 0;
+      const pDraw = (m1x2.find(x=>x.selection==='DRAW') || {}).model_prob_pct || 0;
+      const pAway = (m1x2.find(x=>x.selection==='AWAY') || {}).model_prob_pct || 0;
+      const favText = (pHome > pAway + 6)
+        ? `фаворит — <b>${m.home_team}</b> (${pHome}%)`
+        : (pAway > pHome + 6 ? `фаворит — <b>${m.away_team}</b> (${pAway}%)` : `матч равных соперников (${pHome}% / ${pDraw}% / ${pAway}%)`);
+      const totLam = (m.lambda_home + m.lambda_away).toFixed(2);
+      const valMarkets = (d.markets || []).filter(x => x.ev_pct !== null && x.ev_pct >= 3.5 && x.ev_pct <= 15.0).sort((a,b)=>b.ev_pct-a.ev_pct);
+      const valText = valMarkets.length
+        ? `<span style="color:var(--green-txt);font-weight:800;">✓ Найден перевес: ${fmtMarket(valMarkets[0].market, valMarkets[0].selection)} за кэф ${valMarkets[0].bookie_odds} (перевес +${valMarkets[0].ev_pct}%)</span>`
+        : `<span style="color:var(--muted);">Явного перевеса над букмекером нет (коэффициенты справедливые).</span>`;
+
+      const lowDataWarn = m.low_data
+        ? `<div class="warn-banner">⚠️ <b>Мало данных по этим командам</b> (в базе загружено игр: ${m.home_matches_played} у хозяев и ${m.away_matches_played} у гостей). Прогноз ориентировочный — для высокой точности нужно минимум 5 недавних игр.</div>`
+        : '';
+
+      const verdictHtml = `
+        <div class="verdict-banner">
+          <div style="font-weight:800;color:var(--green-txt);margin-bottom:3px;">Главный вывод модели</div>
+          <div>По расчёту ${favText}. Ожидаемая результативность: <b>~${totLam} гола</b> за матч.</div>
+          <div style="margin-top:4px;">${valText}</div>
+        </div>` + lowDataWarn;
+
+      const compareHtml = `
+        <div class="card">
+          <div style="font-weight:800;margin-bottom:12px;display:flex;justify-content:space-between;">
+            <span style="color:var(--green-txt);">${m.home_team} (Дома)</span>
+            <span style="font-size:12px;color:var(--muted);">Сравнение показателей</span>
+            <span style="color:var(--blue-txt);">${m.away_team} (Гости)</span>
           </div>
-          <div class="card" style="margin:0;background:#0f1625;">
-            <div style="font-weight:700;margin-bottom:8px;">${m.away_team} (В гостях / Всего)</div>
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-lbl">PPG (Гости / Все)</div><div class="kpi-val mono">${as_.ppg_away ?? '—'} / ${as_.ppg_all ?? '—'}</div></div>
-              <div class="kpi"><div class="kpi-lbl">Голы в гостях (Заб / Проп)</div><div class="kpi-val mono">${as_.gf_away ?? '—'} / ${as_.ga_away ?? '—'}</div></div>
-              <div class="kpi"><div class="kpi-lbl">ОЗ% / ТБ2.5% (Гости)</div><div class="kpi-val mono" style="font-size:15px;">${as_.btts_away ?? '—'}% / ${as_.over25_away ?? '—'}%</div></div>
-              <div class="kpi"><div class="kpi-lbl">Ожидаемые голы (&lambda;)</div><div class="kpi-val mono" style="color:var(--accent);">${m.lambda_away.toFixed(2)}</div></div>
-            </div>
-            <div style="margin-top:10px;font-size:12px;">Форма (5): ${renderFormDots(as_.form5)}</div>
-            <div style="margin-top:6px;">${(as_.streaks || []).map(s=>`<span class="streak-tag">${s}</span>`).join('')}</div>
+          ${buildCompareBar('Ожидаемые голы (xG / λ)', m.lambda_home.toFixed(2), m.lambda_away.toFixed(2))}
+          ${buildCompareBar('Очки за игру (PPG)', hs.ppg_home ?? hs.ppg_all, as_.ppg_away ?? as_.ppg_all)}
+          ${buildCompareBar('Шанс ТБ 2.5 (3+ гола)', hs.over25_home ?? hs.over25_all, as_.over25_away ?? as_.over25_all, '%')}
+          ${buildCompareBar('Шанс Обе забьют (ОЗ)', hs.btts_home ?? hs.btts_all, as_.btts_away ?? as_.btts_all, '%')}
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);flex-wrap:wrap;gap:8px;">
+            <div style="font-size:12px;">Форма (5): ${renderFormDots(hs.form5)}</div>
+            <div style="font-size:12px;">Форма (5): ${renderFormDots(as_.form5)}</div>
           </div>
         </div>`;
 
       const scoresHtml = `
-        <div class="card" style="background:#0f1625;">
-          <div style="font-weight:700;margin-bottom:10px;">Топ-6 наиболее вероятных счетов (Пуассон + Диксон-Коулз)</div>
+        <div class="card">
+          <div style="font-weight:800;margin-bottom:10px;">6 самых вероятных точных счетов (из 81 варианта) <button type="button" class="tip-btn" data-tip="top_scores">?</button></div>
           <div class="score-grid">
-            ${(d.top_scores || []).map(sc=>`<div class="score-box"><div class="mono" style="font-size:18px;font-weight:800;">${sc[0]}</div><div style="font-size:12px;color:var(--accent);margin-top:3px;">${sc[1]}%</div></div>`).join('')}
+            ${(d.top_scores || []).map((sc,idx)=>`<div class="score-box ${idx===0?'top1':''}"><div class="mono" style="font-size:18px;font-weight:800;">${sc[0]}</div><div style="font-size:12px;font-weight:700;color:var(--green);margin-top:3px;">${sc[1]}%</div></div>`).join('')}
           </div>
         </div>`;
 
       const marketsHtml = `
-        <div class="card" style="background:#0f1625;">
-          <div style="font-weight:700;margin-bottom:10px;">Модель vs Линия БК (поиск валуя EV%)</div>
+        <div class="card">
+          <div style="font-weight:800;margin-bottom:10px;">Сравнение: наша модель против букмекера <button type="button" class="tip-btn" data-tip="markets_tbl">?</button></div>
           <div class="table-wrap"><table>
-            <thead><tr><th>Рынок</th><th>Выбор</th><th>Модель %</th><th>БК No-Vig %</th><th>Честный кэф</th><th>Кэф БК</th><th>EV%</th></tr></thead>
+            <thead><tr><th>Исход</th><th>Шанс модели</th><th>Мнение БК</th><th>Честный кэф</th><th>Кэф БК</th><th>Перевес (EV%) <button type="button" class="tip-btn" data-tip="ev">?</button></th></tr></thead>
             <tbody>
               ${(d.markets || []).map(mk=>`<tr>
-                <td class="mono">${mk.market}</td>
-                <td><b>${mk.selection}</b></td>
-                <td class="mono">${mk.model_prob_pct}%</td>
+                <td><b>${fmtMarket(mk.market, mk.selection)}</b></td>
+                <td>${pctPill(mk.model_prob_pct)}</td>
                 <td class="mono">${mk.bookie_novig_pct !== null ? mk.bookie_novig_pct+'%' : '—'}</td>
                 <td class="mono">${mk.fair_odds}</td>
-                <td class="mono">${mk.bookie_odds ?? '—'}</td>
-                <td class="mono" style="color:${mk.ev_pct>=4?'var(--ok)':(mk.ev_pct<0?'var(--err)':'var(--muted)')}">${mk.ev_pct !== null ? (mk.ev_pct>0?'+':'')+mk.ev_pct+'%' : '—'}</td>
+                <td class="mono" style="font-weight:700;">${mk.bookie_odds ?? '—'}</td>
+                <td class="mono" style="font-weight:800;color:${mk.ev_pct>=3.5 && mk.ev_pct<=15?'var(--green)':(mk.ev_pct<0?'#dc2626':'var(--muted)')}">${mk.ev_pct !== null ? (mk.ev_pct>0?'+':'')+mk.ev_pct+'%' : '—'}</td>
               </tr>`).join('')}
             </tbody>
           </table></div>
         </div>`;
 
-      const steamCharts = (d.odds_history || []).slice(0, 3).map(h=>`
-        <div style="margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
-            <b>${h.key}</b>
-            <span class="mono">Открытие ${h.open_odds} → Сейчас ${h.current_odds} (${h.drop_pct > 0 ? '▼ прогруз '+h.drop_pct+'%' : h.drop_pct+'%'})</span>
+      const steamCharts = (d.odds_history || []).slice(0, 3).map(h=>{
+        const [mk, sel] = h.key.split(':');
+        return `<div style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;margin-bottom:5px;">
+            <b>${fmtMarket(mk, sel)}</b>
+            <span class="mono" style="color:var(--text-2);">Был ${h.open_odds} → Сейчас <b>${h.current_odds}</b> (${h.drop_pct > 0 ? '▼ прогруз '+h.drop_pct+'%' : h.drop_pct+'%'})</span>
           </div>
-          ${buildSvgLineChart(h.points.map(p=>({y:p.odds})), h.drop_pct > 0 ? '#22c55e' : '#38bdf8', 85)}
-        </div>`).join('') || '<div style="font-size:12px;color:var(--muted)">Снимки коэффициентов ещё не накоплены.</div>';
+          ${buildSvgLineChart(h.points.map(p=>({y:p.odds})), h.drop_pct > 0 ? '#16a34a' : '#0284c7', 85)}
+        </div>`;
+      }).join('') || '<div style="font-size:12px;color:var(--muted)">Снимки коэффициентов ещё не накоплены.</div>';
 
       const injHtml = (d.injuries || []).length
-        ? (d.injuries || []).map(i=>`<div style="padding:5px 0;border-bottom:1px solid #1e2a40;font-size:12px;"><b>${i.player || i.playerName || 'Игрок'}</b> (${i.team || i.teamName || ''}) — ${i.reason || i.type || 'травма'}</div>`).join('')
+        ? (d.injuries || []).map(i=>`<div style="padding:5px 0;border-bottom:1px solid var(--border);font-size:12px;"><b>${i.player || i.playerName || 'Игрок'}</b> (${i.team || i.teamName || ''}) — ${i.reason || i.type || 'травма'}</div>`).join('')
         : '<div style="font-size:12px;color:var(--muted)">Нет зафиксированных травм в SStats.</div>';
 
       const newsHtml = (d.news || []).length
-        ? (d.news || []).map(n=>`<div style="padding:6px 0;border-bottom:1px solid #1e2a40;font-size:12px;"><span class="badge warn">${n.category}</span> <b>${n.team}</b> (${n.source}): ${n.title}</div>`).join('')
+        ? (d.news || []).map(n=>`<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;"><span class="badge warn">${n.category}</span> <b>${n.team}</b> (${n.source}): ${n.title}</div>`).join('')
         : '<div style="font-size:12px;color:var(--muted)">Свежих новостей о травмах/ротации по этим командам за 72ч не найдено.</div>';
 
-      document.getElementById('mm-content').innerHTML = splitsHtml + scoresHtml + marketsHtml + `
+      document.getElementById('mm-content').innerHTML = verdictHtml + compareHtml + scoresHtml + marketsHtml + `
         <div class="grid-2">
-          <div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Движение линии (Прогрузы)</div>${steamCharts}</div>
-          <div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Травмы (SStats) и Новости СМИ (RSS)</div>${injHtml}<div style="font-weight:700;margin:12px 0 6px;font-size:13px;">Свежие инфоповоды из RSS (72ч)</div>${newsHtml}</div>
+          <div class="card" style="margin:0;"><div style="font-weight:800;margin-bottom:10px;">Движение кэфов (Прогрузы) <button type="button" class="tip-btn" data-tip="steam">?</button></div>${steamCharts}</div>
+          <div class="card" style="margin:0;"><div style="font-weight:800;margin-bottom:10px;">Травмы (SStats) и Новости СМИ (RSS)</div>${injHtml}<div style="font-weight:700;margin:12px 0 6px;font-size:13px;">Свежие инфоповоды из RSS (72ч)</div>${newsHtml}</div>
         </div>`;
     }
 
     async function runMatchAiReview(){
       if(!currentModalMatchId) return;
       const btn = document.getElementById('mm-ai-btn');
-      btn.disabled = true; btn.textContent = 'AI анализирует...';
+      btn.disabled = true; btn.textContent = 'ИИ анализирует...';
       try {
         const res = await api(`/api/matches/${currentModalMatchId}/ai-review`, {method:'POST'});
         if(!res) return;
@@ -536,12 +1071,13 @@
         const box = document.getElementById('mm-ai-box');
         box.classList.remove('hidden');
         const cls = r.verdict === 'BET' ? 'ok' : (r.verdict === 'VETO' ? 'err' : 'warn');
-        box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <b>AI Scout Разбор (${res.market} @ ${res.odds}, EV ${res.ev_pct}%)</b>
-          <span class="badge ${cls}">${r.verdict} (conf: ${r.confidence})</span>
+        const [mk, sel] = (res.market || ':').split(':');
+        box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <b>AI-разбор (${fmtMarket(mk, sel)} @ ${res.odds}, перевес ${res.ev_pct}%)</b>
+          <span class="badge ${cls}">${r.verdict} (уверенность: ${Math.round(r.confidence*100)}%)</span>
         </div>
         <div style="font-size:13px;line-height:1.5;">${r.reasoning}</div>
-        <div style="font-size:11px;color:var(--muted);margin-top:6px;">Потрачено токенов: ${r.tokens_used}</div>`;
+        <div style="font-size:11px;color:var(--muted);margin-top:6px;">Потрачено токенов ИИ: ${r.tokens_used}</div>`;
       } finally {
         btn.disabled = false; btn.textContent = 'AI-разбор матча';
       }
@@ -550,16 +1086,16 @@
     // ---------- TRUTH LAB & WALK-FORWARD ----------
     function renderPortfolioCard(title, sub, r){
       const stCls = r.trust_status === 'VERIFIED' ? 'ok' : (r.trust_status === 'FAILED' ? 'err' : 'warn');
-      return `<div class="card" style="margin:0;background:#0f1625;">
+      return `<div class="card" style="margin:0;background:var(--card-soft);">
         <div class="card-hdr" style="margin-bottom:6px;">
-          <div><b>${title}</b><div style="font-size:11px;color:var(--muted)">${sub}</div></div>
-          <span class="badge ${stCls}">${r.trust_status}</span>
+          <div><b>${title}</b><div style="font-size:11.5px;color:var(--muted)">${sub}</div></div>
+          <span class="badge ${stCls}">${fmtTrust(r.trust_status)}</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi"><div class="kpi-lbl">Расчётов / Ожидают</div><div class="kpi-val mono">${r.settled_count} / ${r.pending_count}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Flat Yield / PnL</div><div class="kpi-val mono">${r.flat_yield_pct}% (${r.flat_profit_units}u)</div></div>
-          <div class="kpi"><div class="kpi-lbl">Brier (Модель vs БК)</div><div class="kpi-val mono" style="font-size:14px;">${r.brier_model ?? '—'} vs ${r.brier_bookie ?? '—'}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Ср. CLV / p-value</div><div class="kpi-val mono" style="font-size:14px;">${r.avg_clv_pct !== null ? r.avg_clv_pct+'%' : '—'} / ${r.p_value ?? '—'}</div></div>
+          <div class="kpi"><div class="kpi-lbl">Завершено / Ожидают</div><div class="kpi-val mono">${r.settled_count} / ${r.pending_count}</div></div>
+          <div class="kpi"><div class="kpi-lbl">Доходность (Yield) <button type="button" class="tip-btn" data-tip="yield">?</button></div><div class="kpi-val mono" style="color:${r.flat_yield_pct>=0?'var(--green)':'#dc2626'}">${r.flat_yield_pct}% (${r.flat_profit_units}u)</div></div>
+          <div class="kpi"><div class="kpi-lbl">Точность (Brier) <button type="button" class="tip-btn" data-tip="brier">?</button></div><div class="kpi-val mono" style="font-size:13.5px;">${r.brier_model ?? '—'} vs ${r.brier_bookie ?? '—'}</div></div>
+          <div class="kpi"><div class="kpi-lbl">CLV / p-value <button type="button" class="tip-btn" data-tip="pvalue">?</button></div><div class="kpi-val mono" style="font-size:13.5px;">${r.avg_clv_pct !== null ? r.avg_clv_pct+'%' : '—'} / ${r.p_value ?? '—'}</div></div>
         </div>
       </div>`;
     }
@@ -570,71 +1106,71 @@
       const ch = data.chain_integrity;
       const badge = document.getElementById('chain-badge');
       badge.className = 'badge ' + (ch.is_valid ? 'ok' : 'err');
-      badge.textContent = ch.is_valid ? `SHA-256 Цепь валидна (${ch.total_records} зап.)` : `НАРУШЕНИЕ ЦЕПИ: ${ch.broken_ids.join(',')}`;
+      badge.textContent = ch.is_valid ? `Цепь SHA-256 валидна (${ch.total_records} зап.)` : `НАРУШЕНИЕ ЦЕПИ: ${ch.broken_ids.join(',')}`;
 
       const p = data.portfolios;
       document.getElementById('portfolios-grid').innerHTML =
-        renderPortfolioCard('Shadow A — Математика', 'Пуассон + xG + Glicko-2 (0 токенов)', p.SHADOW_A) +
-        renderPortfolioCard('Shadow B — +Линия', 'Фильтр движения кэфов / прогрузов', p.SHADOW_B) +
-        renderPortfolioCard('Shadow C — +AI Scout', 'Проверка травм и мотивации через LLM', p.SHADOW_C);
+        renderPortfolioCard('Shadow A — Математика', 'Чистая формула (0 токенов)', p.SHADOW_A) +
+        renderPortfolioCard('Shadow B — +Линия', 'Фильтр движения кэфов', p.SHADOW_B) +
+        renderPortfolioCard('Shadow C — +AI Scout', 'Проверка травм и новостей ИИ', p.SHADOW_C);
 
       const lb = document.getElementById('ledger-body');
       if(!data.recent_ledger.length){
-        lb.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:20px;">Журнал пока пуст. Запустите синхронизацию или реальный SStats Walk-Forward бэктест выше.</td></tr>';
+        lb.innerHTML = '<tr><td colspan="10" style="color:var(--muted);text-align:center;padding:24px;">Журнал пока пуст. Запустите синхронизацию в Админке или дождитесь ближайших матчей Топ-лиг.</td></tr>';
         return;
       }
       lb.innerHTML = data.recent_ledger.map(r=>`<tr class="clickable" onclick="openMatchModal(${r.match_id})">
         <td class="mono">${r.id}</td>
         <td><span class="badge info">${r.portfolio}</span></td>
-        <td>${r.match_label}</td>
-        <td class="mono">${r.market}:${r.selection}</td>
+        <td><b>${r.match_label}</b></td>
+        <td><b>${fmtMarket(r.market, r.selection)}</b></td>
         <td class="mono">${r.odds_at_signal}</td>
         <td class="mono">${(r.model_prob*100).toFixed(1)}%</td>
         <td class="mono">${r.clv_pct !== null ? r.clv_pct+'%' : '—'}</td>
-        <td><span class="badge ${r.status==='WON'?'ok':(r.status==='LOST'?'err':'warn')}">${r.status}</span></td>
-        <td class="mono">${r.flat_pnl !== null ? r.flat_pnl.toFixed(2) : '—'}</td>
-        <td class="mono" style="font-size:11px;">${r.record_hash.slice(0,12)}</td>
+        <td><span class="badge ${r.status==='WON'?'ok':(r.status==='LOST'?'err':'warn')}">${fmtStatus(r.status)}</span></td>
+        <td class="mono" style="font-weight:700;">${r.flat_pnl !== null ? r.flat_pnl.toFixed(2) : '—'}</td>
+        <td class="mono" style="font-size:11px;color:var(--muted);">${r.record_hash.slice(0,12)}</td>
       </tr>`).join('');
     }
 
     function renderBacktestOutput(res, label){
       const r = res.report;
       document.getElementById('backtest-result').classList.remove('hidden');
-      document.getElementById('bt-title').textContent = `Walk-Forward отчёт: ${label}`;
-      document.getElementById('bt-status').textContent = `Загружено матчей: ${res.total_matches_input} | Оценено: ${res.matches_evaluated} | Сигналов: ${r.settled_count}`;
+      document.getElementById('bt-title').textContent = `Отчёт проверки: ${label}`;
+      document.getElementById('bt-status').textContent = `Матчей: ${res.total_matches_input} | Оценено: ${res.matches_evaluated} | Прогнозов: ${r.settled_count}`;
 
       const bucketsHtml = (r.calibration_buckets || []).map(b=>`
-        <div style="margin-bottom:8px;">
+        <div style="margin-bottom:9px;">
           <div style="display:flex;justify-content:space-between;font-size:12px;">
-            <span>Корзина ${b.range} (n=${b.count})</span>
+            <span>Шанс ${b.range} (${b.count} игр)</span>
             <span class="mono">Прогноз ${b.predicted_pct}% → Факт <b>${b.actual_pct}%</b> (${b.diff_pct>0?'+':''}${b.diff_pct}%)</span>
           </div>
           <div class="bar-bg"><div class="bar-fill" style="width:${Math.min(100,b.actual_pct)}%"></div></div>
         </div>`).join('');
 
       document.getElementById('bt-summary').innerHTML =
-        renderPortfolioCard(label, `Brier Skill Score: ${r.brier_skill_score ?? '—'} | Max DD: ${r.max_drawdown_units}u`, r) +
-        `<div class="card" style="margin:0;background:#0f1625;"><div style="font-weight:700;margin-bottom:10px;">Калибровка вероятностей (Reliability Curve)</div>${bucketsHtml || 'Мало данных'}</div>`;
+        renderPortfolioCard(label, `Brier Skill: ${r.brier_skill_score ?? '—'} | Макс. просадка: ${r.max_drawdown_units}u`, r) +
+        `<div class="card" style="margin:0;background:var(--card-soft);"><div style="font-weight:800;margin-bottom:10px;">Калибровка вероятностей <button type="button" class="tip-btn" data-tip="calibration">?</button></div>${bucketsHtml || 'Мало данных'}</div>`;
 
       const eqPts = (r.equity_curve || []).map(pt=>({y: pt.cum_units}));
-      document.getElementById('bt-equity-svg').innerHTML = buildSvgLineChart(eqPts, r.flat_profit_units >= 0 ? '#22c55e' : '#ef4444', 120);
+      document.getElementById('bt-equity-svg').innerHTML = buildSvgLineChart(eqPts, r.flat_profit_units >= 0 ? '#16a34a' : '#dc2626', 120);
 
       const leagues = res.by_league || [];
       if(leagues.length){
         document.getElementById('bt-leagues-wrap').innerHTML = `
-          <div style="font-weight:700;margin-bottom:8px;">Эффективность модели по лигам (что оставить, а что отключить)</div>
+          <div style="font-weight:800;margin-bottom:8px;">Результаты по лигам (какие оставить, а какие отключить)</div>
           <table>
-            <thead><tr><th>Лига</th><th>Сигналов</th><th>Winrate</th><th>PnL (u)</th><th>Yield%</th><th>Brier (Мод / БК)</th><th>p-value</th><th>Вердикт</th></tr></thead>
+            <thead><tr><th>Лига</th><th>Прогнозов</th><th>Проход %</th><th>Прибыль (u)</th><th>Доходность</th><th>Brier (Мод / БК)</th><th>p-value</th><th>Вердикт</th></tr></thead>
             <tbody>
               ${leagues.map(l=>`<tr>
                 <td><b>${l.league}</b></td>
                 <td class="mono">${l.settled_count}</td>
                 <td class="mono">${l.win_rate_pct}%</td>
-                <td class="mono" style="color:${l.flat_profit_units>=0?'var(--ok)':'var(--err)'}">${l.flat_profit_units}</td>
-                <td class="mono">${l.flat_yield_pct}%</td>
+                <td class="mono" style="font-weight:700;color:${l.flat_profit_units>=0?'var(--green)':'#dc2626'}">${l.flat_profit_units}</td>
+                <td class="mono" style="font-weight:700;">${l.flat_yield_pct}%</td>
                 <td class="mono">${l.brier_model} / ${l.brier_bookie}</td>
                 <td class="mono">${l.p_value}</td>
-                <td><span class="badge ${l.recommendation==='KEEP'?'ok':(l.recommendation==='DROP'?'err':'warn')}">${l.recommendation}</span></td>
+                <td><span class="badge ${l.recommendation==='KEEP'?'ok':(l.recommendation==='DROP'?'err':'warn')}">${l.recommendation==='KEEP'?'ОСТАВИТЬ':(l.recommendation==='DROP'?'УБРАТЬ':'НАБЛЮДАТЬ')}</span></td>
               </tr>`).join('')}
             </tbody>
           </table>`;
@@ -655,7 +1191,7 @@
         const res = await api(`/api/truth/backtest/sstats?year=${year}&league_scope=${scope}&min_ev=${ev}&max_ev=${maxEv}&max_odds=${maxOdds}&min_matches=${minM}`, {method:'POST'});
         if(res) renderBacktestOutput(res, `SStats ${year} (${scope})`);
       } finally {
-        btn.disabled = false; btn.textContent = 'Запустить реальный SStats бэктест';
+        btn.disabled = false; btn.textContent = 'Запустить проверку сезона';
       }
     }
 
@@ -678,7 +1214,7 @@
       const res = await api('/api/admin/access-mode', {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({mode})
       });
-      if(res) document.getElementById('hdr-mode').textContent = res.access_mode;
+      if(res) document.getElementById('hdr-mode').textContent = res.access_mode === 'CLOSED_BETA' ? 'ЗАКРЫТАЯ БЕТА' : 'ПУБЛИЧНЫЙ';
     }
 
     async function createInvite(){
@@ -692,7 +1228,7 @@
       const res = await api('/api/admin/invites');
       if(!res) return;
       document.getElementById('invites-list').innerHTML = res.invites.map(i=>
-        `<div style="padding:5px 0;border-bottom:1px solid #1e2a40;"><b>${i.code}</b> | ${i.role} | исп. ${i.uses}</div>`
+        `<div style="padding:5px 0;border-bottom:1px solid var(--border);"><b>${i.code}</b> | ${i.role} | исп. ${i.uses}</div>`
       ).join('') || 'Инвайтов пока нет';
     }
 
@@ -700,7 +1236,7 @@
       btn.disabled = true; btn.textContent = 'Синхронизация...';
       try {
         const res = await api('/api/admin/sync-now', {method:'POST'});
-        if(res) alert('Готово: ' + JSON.stringify(res));
+        if(res) alert('Готово! Матчи и новости обновлены.');
       } finally {
         btn.disabled = false; btn.textContent = 'Синхронизировать SStats сейчас';
       }
@@ -710,7 +1246,7 @@
       const res = await api('/api/admin/health-check');
       if(!res) return;
       document.getElementById('health-list').innerHTML = res.checks.map(c=>`
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1e2a40;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);">
           <div><b>${c.service}</b><div style="font-size:12px;color:var(--muted)">${c.details}</div></div>
           <span class="badge ${c.status==='OK'?'ok':(c.status==='FAIL'?'err':'warn')}">${c.status} (${c.latency_ms}ms)</span>
         </div>`).join('');

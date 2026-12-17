@@ -46,6 +46,16 @@ from db.session import get_db
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
+MSK_TZ = timezone(timedelta(hours=3))
+
+
+def to_msk_str(dt: datetime | None, fmt: str = "%d.%m %H:%M") -> str:
+    if not dt:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(MSK_TZ).strftime(fmt)
+
 
 def get_current_user_payload(request: Request) -> dict | None:
     return decode_session_token(request.cookies.get(COOKIE_NAME))
@@ -79,7 +89,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.3.0")
+    app = FastAPI(title="TrueLine Analytics", version="2.5.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -170,6 +180,7 @@ def create_app() -> FastAPI:
     @app.get("/api/screener")
     async def api_screener(
         hours: int = Query(48, ge=1, le=168),
+        league_group: str = Query("top"),  # top | verified | all
         split_mode: str = Query("home_away"),  # home_away | all
         preset: str = Query("all"),  # all | value | high_btts | high_over25 | home_edge | ppg_edge | streaks
         min_ev: float = Query(0.0),
@@ -180,6 +191,16 @@ def create_app() -> FastAPI:
         now = datetime.now(timezone.utc)
         end_dt = now + timedelta(hours=hours)
         q = select(Match).where(Match.kickoff_at >= now - timedelta(hours=2), Match.kickoff_at <= end_dt)
+
+        cfg = settings.load_leagues_config()
+        lg_grp = (league_group or "top").strip().lower()
+        if lg_grp == "top":
+            top_ids = [int(x) for x in (cfg.get("top_leagues_ids") or [39, 140, 135, 78, 61, 2, 3, 235, 88, 94, 40])]
+            q = q.where(Match.league_id.in_(top_ids))
+        elif lg_grp == "verified":
+            ver_ids = [int(x) for x in (cfg.get("shadow_verified_league_ids") or [39, 135, 140, 61, 2, 3, 88, 94, 40, 235])]
+            q = q.where(Match.league_id.in_(ver_ids))
+
         if league.strip():
             q = q.where(Match.league_name.ilike(f"%{league.strip()}%"))
         q = q.order_by(Match.kickoff_at.asc()).limit(250)
@@ -247,6 +268,10 @@ def create_app() -> FastAPI:
                 "league": m.league_name,
                 "country": m.country,
                 "kickoff_at": m.kickoff_at.isoformat(),
+                "kickoff_msk": to_msk_str(m.kickoff_at, "%d.%m %H:%M"),
+                "home_matches_played": m.home_matches_played or 0,
+                "away_matches_played": m.away_matches_played or 0,
+                "low_data": (m.home_matches_played or 0) < 5 or (m.away_matches_played or 0) < 5,
                 "status": m.status,
                 "home_team": m.home_team,
                 "away_team": m.away_team,
@@ -343,7 +368,7 @@ def create_app() -> FastAPI:
         for s in snaps:
             key = f"{s.market}:{s.selection}"
             series_map[key].append({
-                "ts": s.captured_at.strftime("%d.%m %H:%M"),
+                "ts": to_msk_str(s.captured_at, "%d.%m %H:%M"),
                 "odds": s.odds,
             })
 
@@ -400,6 +425,10 @@ def create_app() -> FastAPI:
                 "league": m.league_name,
                 "country": m.country,
                 "kickoff_at": m.kickoff_at.isoformat(),
+                "kickoff_msk": to_msk_str(m.kickoff_at, "%d.%m.%Y %H:%M МСК"),
+                "home_matches_played": m.home_matches_played or 0,
+                "away_matches_played": m.away_matches_played or 0,
+                "low_data": (m.home_matches_played or 0) < 5 or (m.away_matches_played or 0) < 5,
                 "status": m.status,
                 "referee": m.referee,
                 "home_team": m.home_team,
@@ -469,20 +498,21 @@ def create_app() -> FastAPI:
     @app.get("/api/screener/export.csv")
     async def export_matchlist_csv(
         hours: int = Query(48, ge=1, le=168),
+        league_group: str = Query("top"),
         _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
-        data = await api_screener(hours=hours, split_mode="home_away", preset="all", min_ev=0.0, league="", _=_, db=db)
+        data = await api_screener(hours=hours, league_group=league_group, split_mode="home_away", preset="all", min_ev=0.0, league="", _=_, db=db)
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
         writer.writerow([
-            "Kickoff (UTC)", "League", "Home", "Away", "PPG_H", "PPG_A", "xG_H", "xG_A",
-            "P1%", "PX%", "P2%", "Over2.5%", "BTTS%", "Streaks", "Best Signal", "Odds", "Fair Odds", "EV%"
+            "Старт (МСК)", "Лига", "Хозяева", "Гости", "Очки/игра Д", "Очки/игра Г", "Ожид. голы Д", "Ожид. голы Г",
+            "П1%", "Х%", "П2%", "ТБ 2.5%", "Обе забьют%", "Серии", "Сигнал", "Кэф БК", "Честный кэф", "Перевес EV%"
         ])
         for m in data["matches"]:
             sig = m["best_signal"] or {}
             writer.writerow([
-                m["kickoff_at"][:16].replace("T", " "),
+                m["kickoff_msk"] + " МСК",
                 m["league"],
                 m["home_team"],
                 m["away_team"],
@@ -527,6 +557,7 @@ def create_app() -> FastAPI:
                     "league": p.league_name,
                     "match_label": p.match_label,
                     "kickoff_at": p.kickoff_at.isoformat(),
+                    "kickoff_msk": to_msk_str(p.kickoff_at, "%d.%m %H:%M"),
                     "market": p.market,
                     "selection": p.selection,
                     "model_prob_pct": round(p.model_prob * 100, 1),

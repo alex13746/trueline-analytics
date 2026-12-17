@@ -1,7 +1,21 @@
-# Настройки лиг, новостных RSS и чистоты данных TrueLine Analytics v2.3
+# Настройки лиг, новостных RSS и чистоты данных TrueLine Analytics v2.4
 # filter_by_leagues: false — в Скринере показываются все матчи на 48ч.
 # Фильтр для теневых портфелей Shadow A/B/C переключается прямо в Админке (кнопка «Только Топ-лиги для Shadow»).
 filter_by_leagues: false
+
+# Список Топ-лиг Европы и РФ для фильтра «Топ-лиги» в Скринере
+top_leagues_ids:
+  - 39   # Premier League (England)
+  - 140  # La Liga (Spain)
+  - 135  # Serie A (Italy)
+  - 78   # Bundesliga (Germany)
+  - 61   # Ligue 1 (France)
+  - 2    # UEFA Champions League
+  - 3    # UEFA Europa League
+  - 235  # Premier League (Russia)
+  - 88   # Eredivisie (Netherlands)
+  - 94   # Primeira Liga (Portugal)
+  - 40   # Championship (England)
 
 # Проверенные лиги для режима "Только Топ-лиги для Shadow A/B/C"
 # (по результатам Walk-Forward 2023-2025: PL, Serie A, La Liga, Ligue 1 + топ-вторые лиги, без Бундеслиги по умолчанию)
