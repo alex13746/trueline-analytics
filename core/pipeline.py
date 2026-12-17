@@ -400,6 +400,36 @@ class AnalyticsPipeline:
         res = await db.execute(select(ShadowPrediction).where(ShadowPrediction.status == "PENDING"))
         pending = res.scalars().all()
         settled_cnt = 0
+        now = datetime.now(timezone.utc)
+
+        # Пакетно подтягиваем результаты для всех просроченных матчей одним запросом /Games/query
+        overdue_matches: dict[int, Match] = {}
+        for pred in pending:
+            if pred.match_id in overdue_matches:
+                continue
+            m_res = await db.execute(select(Match).where(Match.id == pred.match_id))
+            m = m_res.scalar_one_or_none()
+            if m and m.status != "FINISHED" and _as_utc(m.kickoff_at) < now - timedelta(hours=2, minutes=15):
+                overdue_matches[m.id] = m
+
+        if overdue_matches:
+            ext_ids = [str(m.external_id) for m in overdue_matches.values()]
+            batch_rows = await self.sstats.query_games(
+                condition=f"Id IN ({', '.join(ext_ids[:80])})",
+                order="Date ASC",
+                limit=100,
+            )
+            by_ext = {}
+            for raw in batch_rows:
+                parsed = parse_sstats_game(raw)
+                if parsed:
+                    by_ext[parsed["external_id"]] = parsed
+            for m in overdue_matches.values():
+                p = by_ext.get(m.external_id)
+                if p and p["status"] == "FINISHED" and p["home_goals"] is not None:
+                    m.status = "FINISHED"
+                    m.home_goals = p["home_goals"]
+                    m.away_goals = p["away_goals"]
 
         for pred in pending:
             m_res = await db.execute(select(Match).where(Match.id == pred.match_id))
@@ -407,7 +437,6 @@ class AnalyticsPipeline:
             if not match:
                 continue
 
-            now = datetime.now(timezone.utc)
             if match.status != "FINISHED" and _as_utc(match.kickoff_at) < now - timedelta(hours=2, minutes=30):
                 detail = await self.sstats.get_game_details(match.external_id)
                 if detail:

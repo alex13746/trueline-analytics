@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Stats v2.5 — Футбольная аналитика</title>
+  <title>TrueLine Stats v2.6 — Футбольная аналитика</title>
   <style>
     :root {
       --bg:#f2f4f7;
@@ -269,6 +269,39 @@
     #tip-popover .tip-title { font-weight:700; color:#86efac; margin-bottom:5px; font-size:13px; }
     #tip-popover .tip-close { float:right; background:none; border:none; color:#94a3b8; font-size:15px; cursor:pointer; padding:0 0 0 8px; }
 
+
+    /* Played Match Cards (Prediction vs Reality) */
+    .played-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
+    @media (max-width:860px){ .played-grid { grid-template-columns:1fr; } }
+    .played-card {
+      background:#fff; border:1px solid var(--border); border-left:5px solid var(--green);
+      border-radius:10px; padding:14px 16px; cursor:pointer;
+      transition:transform .12s, box-shadow .12s;
+      box-shadow:0 1px 4px rgba(15,23,42,.04);
+    }
+    .played-card.lost { border-left-color:#ef4444; }
+    .played-card:hover { transform:translateY(-1px); box-shadow:0 6px 16px rgba(15,23,42,.08); }
+    .pc-top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:11.5px; color:var(--muted); margin-bottom:10px; }
+    .pc-scoreboard {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      background:#f8fafc; border:1px solid var(--border); border-radius:8px;
+      padding:10px 14px; margin-bottom:12px;
+    }
+    .pc-team { flex:1; font-weight:800; font-size:14px; color:#0f172a; }
+    .pc-team.right { text-align:right; }
+    .pc-score {
+      font-size:20px; font-weight:900; padding:4px 12px; border-radius:7px;
+      background:#1b2432; color:#fff; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+      white-space:nowrap;
+    }
+    .pc-compare { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    @media (max-width:540px){ .pc-compare { grid-template-columns:1fr; } }
+    .pc-box { background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:10px; font-size:12.5px; line-height:1.5; }
+    .pc-box-title { font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.03em; color:var(--muted); margin-bottom:5px; }
+    .chart-legend { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; font-weight:600; color:var(--text-2); margin-bottom:8px; }
+    .leg-item { display:inline-flex; align-items:center; gap:6px; }
+    .leg-line { width:16px; height:3px; border-radius:2px; display:inline-block; }
+
     /* Modal Deep Dive */
     .modal-backdrop { position:fixed; inset:0; background:rgba(15,23,42,.65); z-index:100; display:flex; align-items:center; justify-content:center; padding:14px; }
     .modal { background:#f8fafc; border:1px solid var(--border); border-radius:14px; max-width:980px; width:100%; max-height:92vh; overflow-y:auto; padding:18px; box-shadow:0 20px 50px rgba(15,23,42,.3); }
@@ -283,7 +316,7 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
-      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v2.5</span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v2.6</span>
       <span id="hdr-mode" class="hdr-pill green">...</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -296,6 +329,7 @@
   <nav>
     <button id="tab-screener" class="tab active" onclick="switchTab('screener')">Матчи и статистика</button>
     <button id="tab-steam" class="tab" onclick="switchTab('steam')">Готовые прогнозы и прогрузы</button>
+    <button id="tab-played" class="tab" onclick="switchTab('played')">Сыгранные матчи</button>
     <button id="tab-truth" class="tab" onclick="switchTab('truth')">Проверка честности (Truth Audit)</button>
     <button id="tab-admin" class="tab hidden" onclick="switchTab('admin')">Админ и Диагностика</button>
   </nav>
@@ -432,6 +466,76 @@
             <tbody id="steam-body"></tbody>
           </table>
         </div>
+      </div>
+    </section>
+
+
+    <!-- TAB 2.5: PLAYED MATCHES (PREDICTION VS REALITY + ACCURACY GRAPH) -->
+    <section id="view-played" class="hidden">
+      <div class="summary-strip">
+        <div class="stat-tile">
+          <div class="stat-tile-lbl">Сыграно прогнозов</div>
+          <div id="pl-total" class="stat-tile-val mono">0</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-tile-lbl">Точность (Факт / Ожид.) <button type="button" class="tip-btn" data-tip="acc_chart">?</button></div>
+          <div id="pl-winrate" class="stat-tile-val mono" style="color:var(--green);">0% / 0%</div>
+        </div>
+        <div class="stat-tile blue">
+          <div class="stat-tile-lbl">Прибыль / Доходность <button type="button" class="tip-btn" data-tip="yield">?</button></div>
+          <div id="pl-pnl" class="stat-tile-val mono">0u (0%)</div>
+        </div>
+        <div class="stat-tile amber">
+          <div class="stat-tile-lbl">Brier (Модель vs БК) <button type="button" class="tip-btn" data-tip="brier">?</button></div>
+          <div id="pl-brier" class="stat-tile-val mono" style="font-size:17px;">— vs —</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div>
+            <div class="card-title">График точности модели предсказания <button type="button" class="tip-btn" data-tip="acc_chart">?</button></div>
+            <div class="card-sub">Сравнение фактического процента прохода с тем, сколько предсказывала математика, по мере накопления сыгранных матчей</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="btn-chart-acc" class="btn btn-primary" onclick="setPlayedChartMode('acc')">Точность (%)</button>
+            <button id="btn-chart-pnl" class="btn" onclick="setPlayedChartMode('pnl')">Прибыль (u)</button>
+            <button id="btn-chart-brier" class="btn" onclick="setPlayedChartMode('brier')">Brier (Мод vs БК)</button>
+          </div>
+        </div>
+        <div id="pl-chart-legend" class="chart-legend"></div>
+        <div id="pl-chart-svg"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div>
+            <div class="card-title">Сыгранные карточки: Прогноз против Реальности</div>
+            <div class="card-sub">Сюда автоматически попадают все матчи из прогнозов после завершения игры. Нажмите на карточку, чтобы открыть полный разбор матча</div>
+          </div>
+        </div>
+        <div class="filters" style="margin-bottom:14px;">
+          <label class="f">Стратегия <button type="button" class="tip-btn" data-tip="portfolio">?</button>
+            <select id="pl-portfolio" onchange="loadPlayed()">
+              <option value="SHADOW_A" selected>Shadow A — Математика</option>
+              <option value="SHADOW_B">Shadow B — +Линия</option>
+              <option value="SHADOW_C">Shadow C — +AI Scout</option>
+              <option value="ALL">Все стратегии вместе</option>
+            </select>
+          </label>
+          <label class="f">Итог
+            <select id="pl-result" onchange="loadPlayed()">
+              <option value="ALL" selected>Все (Прошёл + Не прошёл)</option>
+              <option value="WON">Только прошедшие</option>
+              <option value="LOST">Только не прошедшие</option>
+            </select>
+          </label>
+          <label class="f">Поиск лиги
+            <input id="pl-league" type="text" placeholder="Premier League..." oninput="loadPlayed()" />
+          </label>
+          <button class="btn btn-primary" onclick="loadPlayed()">Обновить</button>
+        </div>
+        <div id="pl-cards-grid" class="played-grid"></div>
       </div>
     </section>
 
@@ -697,6 +801,10 @@
         t: 'Проверка на прошлых сезонах',
         b: 'Модель идёт по календарю прошлого сезона строго по порядку и не знает будущих результатов. Честный способ проверить формулу на истории.'
       },
+      acc_chart: {
+        t: 'График точности модели',
+        b: 'Зелёная линия — фактический процент прошедших прогнозов на дистанции. Синяя пунктирная линия — ожидаемый процент по расчёту модели. Если зелёная линия держится на уровне синей или выше неё, модель точно оценивает вероятности.'
+      },
       warmup: {
         t: 'Прогрев (минимум туров)',
         b: 'Сколько матчей команда должна сыграть с начала сезона, прежде чем модель начнёт делать прогнозы на её игры (обычно 5 туров).'
@@ -792,12 +900,13 @@
 
     function switchTab(name){
       hideTip();
-      ['screener','steam','truth','admin'].forEach(t=>{
+      ['screener','steam','played','truth','admin'].forEach(t=>{
         document.getElementById('view-'+t).classList.toggle('hidden', t!==name);
         document.getElementById('tab-'+t).classList.toggle('active', t===name);
       });
       if(name==='screener') loadScreener();
       if(name==='steam') loadSteam();
+      if(name==='played') loadPlayed();
       if(name==='truth') loadTruth();
       if(name==='admin') { loadInvites(); runHealth(); }
     }
@@ -906,6 +1015,150 @@
       </tr>`).join('');
     }
 
+
+    // ---------- PLAYED MATCHES (PREDICTION VS REALITY + ACCURACY GRAPH) ----------
+    let playedSeriesCache = [];
+    let playedChartMode = 'acc'; // acc | pnl | brier
+
+    function setPlayedChartMode(mode){
+      playedChartMode = mode;
+      ['acc','pnl','brier'].forEach(m=>{
+        const b = document.getElementById('btn-chart-'+m);
+        if(b) b.className = (m === mode) ? 'btn btn-primary' : 'btn';
+      });
+      renderPlayedChart();
+    }
+
+    function buildDualLineSvg(series, line1Key, line2Key, c1, c2, unitSuffix='', height=175){
+      if(!series || series.length < 2){
+        return '<div style="padding:26px;text-align:center;color:var(--muted);background:#f8fafc;border:1px dashed var(--border-strong);border-radius:8px;font-size:13px;">График построится автоматически, как только завершатся минимум 2 прогноза. Сейчас матчи из прогнозов ещё идут или ожидают старта.</div>';
+      }
+      const w = 780, padL = 44, padR = 16, padT = 16, padB = 26;
+      const vals1 = series.map(p=>Number(p[line1Key]));
+      const vals2 = line2Key ? series.map(p=>Number(p[line2Key])) : [];
+      const allV = vals1.concat(vals2).filter(v=>!isNaN(v));
+      let minY = Math.min(...allV);
+      let maxY = Math.max(...allV);
+      if(maxY - minY < 0.01){ maxY += 1; minY = Math.max(0, minY - 1); }
+      const margin = (maxY - minY) * 0.12;
+      minY -= margin; maxY += margin;
+      if(unitSuffix === '%'){ minY = Math.max(0, minY); maxY = Math.min(100, maxY); }
+      const span = Math.max(maxY - minY, 0.01);
+
+      const toX = (i) => padL + (i / (series.length - 1)) * (w - padL - padR);
+      const toY = (v) => (height - padB) - ((v - minY) / span) * (height - padT - padB);
+
+      const pts1 = series.map((p,i)=>`${toX(i).toFixed(1)},${toY(Number(p[line1Key])).toFixed(1)}`).join(' ');
+      const pts2 = line2Key ? series.map((p,i)=>`${toX(i).toFixed(1)},${toY(Number(p[line2Key])).toFixed(1)}`).join(' ') : '';
+
+      const gridLines = [0, 0.5, 1].map(frac=>{
+        const v = minY + frac * span;
+        const y = toY(v);
+        const lbl = (unitSuffix === '' && Math.abs(maxY) < 1) ? v.toFixed(3) : (v.toFixed(1) + unitSuffix);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w-padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" />
+                <text x="${padL-6}" y="${(y+3).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="10" font-weight="600">${lbl}</text>`;
+      }).join('');
+
+      const last = series[series.length - 1];
+      const first = series[0];
+      return `<svg viewBox="0 0 ${w} ${height}" style="width:100%;height:${height}px;background:#fff;border:1px solid var(--border);border-radius:8px;">
+        ${gridLines}
+        ${line2Key ? `<polyline fill="none" stroke="${c2}" stroke-width="2" stroke-dasharray="6,4" points="${pts2}" />` : ''}
+        <polyline fill="none" stroke="${c1}" stroke-width="2.6" points="${pts1}" />
+        <text x="${padL}" y="${height-7}" fill="#64748b" font-size="10">Матч #1 (${first.date})</text>
+        <text x="${w-padR}" y="${height-7}" text-anchor="end" fill="#64748b" font-size="10">Матч #${last.idx} (${last.date})</text>
+      </svg>`;
+    }
+
+    function renderPlayedChart(){
+      const leg = document.getElementById('pl-chart-legend');
+      const box = document.getElementById('pl-chart-svg');
+      if(playedChartMode === 'acc'){
+        leg.innerHTML = `
+          <span class="leg-item"><span class="leg-line" style="background:#16a34a;"></span>Фактическая точность прохода (%)</span>
+          <span class="leg-item"><span class="leg-line" style="background:#0284c7;border-top:2px dashed #0284c7;height:0;"></span>Ожидаемая точность по модели (%)</span>`;
+        box.innerHTML = buildDualLineSvg(playedSeriesCache, 'cum_winrate_pct', 'cum_expected_pct', '#16a34a', '#0284c7', '%');
+      } else if(playedChartMode === 'pnl'){
+        const lastPnl = playedSeriesCache.length ? playedSeriesCache[playedSeriesCache.length - 1].cum_pnl_units : 0;
+        const col = lastPnl >= 0 ? '#16a34a' : '#dc2626';
+        leg.innerHTML = `<span class="leg-item"><span class="leg-line" style="background:${col};"></span>Накопленная прибыль флэтом (в юнитах)</span>`;
+        box.innerHTML = buildDualLineSvg(playedSeriesCache, 'cum_pnl_units', null, col, null, 'u');
+      } else {
+        leg.innerHTML = `
+          <span class="leg-item"><span class="leg-line" style="background:#16a34a;"></span>Brier модели (чем ниже — тем точнее)</span>
+          <span class="leg-item"><span class="leg-line" style="background:#f59e0b;border-top:2px dashed #f59e0b;height:0;"></span>Brier букмекера</span>`;
+        box.innerHTML = buildDualLineSvg(playedSeriesCache, 'cum_brier_model', 'cum_brier_bookie', '#16a34a', '#f59e0b', '');
+      }
+    }
+
+    async function loadPlayed(){
+      const pf = document.getElementById('pl-portfolio').value;
+      const rf = document.getElementById('pl-result').value;
+      const lg = encodeURIComponent(document.getElementById('pl-league').value || '');
+      const data = await api(`/api/played-cards?portfolio=${pf}&result_filter=${rf}&league=${lg}`);
+      if(!data) return;
+
+      const s = data.summary || {};
+      document.getElementById('pl-total').textContent = `${s.total || 0} (${s.won || 0}В / ${s.lost || 0}П)`;
+      document.getElementById('pl-winrate').textContent = `${s.winrate_pct || 0}% / ${s.expected_winrate_pct || 0}%`;
+      const pnlEl = document.getElementById('pl-pnl');
+      pnlEl.textContent = `${(s.flat_pnl_units >= 0 ? '+' : '')}${s.flat_pnl_units || 0}u (${s.flat_yield_pct || 0}%)`;
+      pnlEl.style.color = (s.flat_pnl_units || 0) >= 0 ? 'var(--green)' : '#dc2626';
+      document.getElementById('pl-brier').textContent = `${s.brier_model ?? '—'} vs ${s.brier_bookie ?? '—'}`;
+
+      playedSeriesCache = data.series || [];
+      renderPlayedChart();
+
+      const grid = document.getElementById('pl-cards-grid');
+      const cards = data.cards || [];
+      if(!cards.length){
+        grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:28px;color:var(--muted);">Пока нет завершённых прогнозов по этому фильтру. Как только отыграют матчи из вкладки «Готовые прогнозы», они автоматически появятся здесь со счётом и разбором.</div>';
+        return;
+      }
+
+      grid.innerHTML = cards.map(c=>{
+        const isWon = c.status === 'WON';
+        const pnlStr = c.flat_pnl !== null ? `${c.flat_pnl >= 0 ? '+' : ''}${c.flat_pnl.toFixed(2)}u` : '';
+        const resBadge = isWon
+          ? `<span class="badge ok">✓ ПРОШЁЛ ${pnlStr}</span>`
+          : `<span class="badge err">✗ НЕ ПРОШЁЛ ${pnlStr}</span>`;
+        const bttsTxt = c.actual_btts === null ? '—' : (c.actual_btts ? 'Да' : 'Нет');
+        const o25Txt = c.actual_over25 === null ? '—' : (c.actual_over25 ? `ТБ 2.5 (${c.total_goals} гол.)` : `ТМ 2.5 (${c.total_goals} гол.)`);
+        const lamTxt = (c.lambda_home !== null && c.lambda_away !== null) ? `${Number(c.lambda_home).toFixed(2)} : ${Number(c.lambda_away).toFixed(2)}` : '—';
+
+        return `<div class="played-card ${isWon ? '' : 'lost'}" onclick="openMatchModal(${c.match_id})">
+          <div class="pc-top">
+            <span><b>${c.league}</b> · ${c.kickoff_msk} МСК</span>
+            <span style="display:flex;gap:5px;align-items:center;">
+              <span class="badge info">${c.portfolio}</span>
+              ${resBadge}
+            </span>
+          </div>
+          <div class="pc-scoreboard">
+            <div class="pc-team">${c.home_team}</div>
+            <div class="pc-score">${c.score_str}</div>
+            <div class="pc-team right">${c.away_team}</div>
+          </div>
+          <div class="pc-compare">
+            <div class="pc-box">
+              <div class="pc-box-title">Прогноз модели</div>
+              <div>Выбор: <b>${fmtMarket(c.market, c.selection)}</b></div>
+              <div>Кэф: <b class="mono">${c.odds_at_signal}</b> · Шанс: <b class="mono">${c.model_prob_pct}%</b></div>
+              <div>Перевес (EV): <b class="mono" style="color:var(--green);">+${c.ev_pct}%</b>${c.clv_pct !== null ? ` · CLV: <b class="mono">${c.clv_pct > 0 ? '+' : ''}${c.clv_pct}%</b>` : ''}</div>
+              <div style="color:var(--muted);font-size:11.5px;margin-top:2px;">Ожид. голы: ${lamTxt}${c.top_predicted_score ? ` · Топ-счёт: ${c.top_predicted_score}` : ''}</div>
+            </div>
+            <div class="pc-box">
+              <div class="pc-box-title">Реальность (Факт)</div>
+              <div>Итог матча: <b>${c.actual_1x2}</b></div>
+              <div>Тотал: <b>${o25Txt}</b></div>
+              <div>Обе забьют: <b>${bttsTxt}</b></div>
+              <div style="color:var(--muted);font-size:11.5px;margin-top:2px;">SHA-256: <span class="mono">${c.hash_short}</span>${c.ai_verdict && c.ai_verdict !== 'N/A' ? ` · ИИ: <b>${c.ai_verdict}</b>` : ''}</div>
+            </div>
+          </div>
+        </div>`;
+      }).join('');
+    }
+
     // ---------- MATCH DEEP DIVE MODAL (FootyStats H2H Comparison Style) ----------
     function closeModal(){
       hideTip();
@@ -964,7 +1217,8 @@
       const hs = (d.splits && d.splits.home) || {};
       const as_ = (d.splits && d.splits.away) || {};
 
-      document.getElementById('mm-title').textContent = `${m.home_team} — ${m.away_team}`;
+      const scoreBadge = (m.status === 'FINISHED' && m.home_goals !== null) ? ` (${m.home_goals}:${m.away_goals} • Завершён)` : '';
+      document.getElementById('mm-title').textContent = `${m.home_team} — ${m.away_team}${scoreBadge}`;
       document.getElementById('mm-sub').innerHTML = `${m.league} (${m.country}) · Старт: <b>${m.kickoff_msk}</b> · Судья: ${m.referee || 'не указан'} · Рейтинг силы (Glicko-2) <button type="button" class="tip-btn" data-tip="glicko">?</button>: <b>${m.home_glicko ? Math.round(m.home_glicko) : '—'}</b> vs <b>${m.away_glicko ? Math.round(m.away_glicko) : '—'}</b>`;
 
       const m1x2 = (d.markets || []).filter(x => x.market === '1X2');

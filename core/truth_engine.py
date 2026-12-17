@@ -273,3 +273,85 @@ def evaluate_outcome(market: str, selection: str, home_goals: int, away_goals: i
         if selection == "NO":
             return 1 if not both else 0
     return None
+
+
+def build_accuracy_series(settled_rows: list[dict], rolling_window: int = 10) -> dict:
+    """
+    Строит хронологический ряд точности модели по сыгранным прогнозам (от старых к новым):
+    - cum_winrate_pct: накопительный % прошедших прогнозов (Факт)
+    - cum_expected_pct: накопительный ожидаемый % по вероятностям модели (Прогноз)
+    - rolling_acc_pct: скользящая точность за последние N матчей
+    - cum_brier_model / cum_brier_bookie: накопительный Brier Score
+    - cum_pnl_units: накопительный PnL флэтом
+    """
+    ordered = sorted(
+        [r for r in settled_rows if r.get("status") in ("WON", "LOST") and r.get("outcome") is not None],
+        key=lambda x: (str(x.get("kickoff_at") or ""), int(x.get("id") or 0)),
+    )
+    n = len(ordered)
+    if n == 0:
+        return {
+            "summary": {
+                "total": 0,
+                "won": 0,
+                "lost": 0,
+                "winrate_pct": 0.0,
+                "expected_winrate_pct": 0.0,
+                "flat_pnl_units": 0.0,
+                "flat_yield_pct": 0.0,
+                "brier_model": None,
+                "brier_bookie": None,
+            },
+            "series": [],
+        }
+
+    wins = 0
+    exp_sum = 0.0
+    pnl_sum = 0.0
+    bm_sum = 0.0
+    bb_sum = 0.0
+    recent_outcomes: list[int] = []
+    series: list[dict] = []
+
+    for idx, r in enumerate(ordered, start=1):
+        y = int(r["outcome"])
+        odds = float(r.get("odds_at_signal") or 1.0)
+        p_m = min(0.999, max(0.001, float(r.get("model_prob") or 0.5)))
+        p_b = min(0.999, max(0.001, float(r.get("bookie_novig_prob") or (1.0 / max(odds, 1.01)))))
+        pnl = float(r["flat_pnl"]) if r.get("flat_pnl") is not None else ((odds - 1.0) if y == 1 else -1.0)
+
+        wins += y
+        exp_sum += p_m
+        pnl_sum += pnl
+        bm_sum += (p_m - y) ** 2
+        bb_sum += (p_b - y) ** 2
+        recent_outcomes.append(y)
+        if len(recent_outcomes) > rolling_window:
+            recent_outcomes.pop(0)
+
+        series.append({
+            "idx": idx,
+            "label": r.get("match_label", f"#{idx}"),
+            "date": r.get("kickoff_msk", ""),
+            "cum_winrate_pct": round((wins / idx) * 100.0, 1),
+            "cum_expected_pct": round((exp_sum / idx) * 100.0, 1),
+            "rolling_acc_pct": round((sum(recent_outcomes) / len(recent_outcomes)) * 100.0, 1),
+            "cum_brier_model": round(bm_sum / idx, 4),
+            "cum_brier_bookie": round(bb_sum / idx, 4),
+            "cum_pnl_units": round(pnl_sum, 2),
+        })
+
+    return {
+        "summary": {
+            "total": n,
+            "won": wins,
+            "lost": n - wins,
+            "winrate_pct": round((wins / n) * 100.0, 1),
+            "expected_winrate_pct": round((exp_sum / n) * 100.0, 1),
+            "flat_pnl_units": round(pnl_sum, 2),
+            "flat_yield_pct": round((pnl_sum / n) * 100.0, 2),
+            "brier_model": round(bm_sum / n, 4),
+            "brier_bookie": round(bb_sum / n, 4),
+        },
+        "series": series[-150:],
+    }

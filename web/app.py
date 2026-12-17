@@ -40,7 +40,7 @@ from core.math_engine import (
     remove_vig,
 )
 from core.pipeline import AnalyticsPipeline
-from core.truth_engine import canonical_utc_iso, evaluate_portfolio_truth, verify_hash_chain
+from core.truth_engine import build_accuracy_series, canonical_utc_iso, evaluate_portfolio_truth, verify_hash_chain
 from db.models import InviteCode, Match, OddsSnapshot, ShadowPrediction, User
 from db.session import get_db
 
@@ -89,7 +89,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.5.0")
+    app = FastAPI(title="TrueLine Analytics", version="2.6.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -572,6 +572,134 @@ def create_app() -> FastAPI:
                 }
                 for p in preds
             ]
+        }
+
+
+    # ---------------- Played Match Cards (Prediction vs Reality + Accuracy Graph) ----------------
+    @app.get("/api/played-cards")
+    async def api_played_cards(
+        portfolio: str = Query("SHADOW_A"),  # SHADOW_A | SHADOW_B | SHADOW_C | ALL
+        result_filter: str = Query("ALL"),   # ALL | WON | LOST
+        league: str = Query(""),
+        limit: int = Query(100, ge=10, le=300),
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        q = (
+            select(ShadowPrediction, Match)
+            .join(Match, ShadowPrediction.match_id == Match.id)
+            .where(ShadowPrediction.status.in_(["WON", "LOST"]))
+        )
+        pf = (portfolio or "SHADOW_A").strip().upper()
+        if pf in ("SHADOW_A", "SHADOW_B", "SHADOW_C"):
+            q = q.where(ShadowPrediction.portfolio == pf)
+
+        rf = (result_filter or "ALL").strip().upper()
+        if rf in ("WON", "LOST"):
+            q = q.where(ShadowPrediction.status == rf)
+
+        if league.strip():
+            q = q.where(ShadowPrediction.league_name.ilike(f"%{league.strip()}%"))
+
+        q = q.order_by(desc(ShadowPrediction.kickoff_at), desc(ShadowPrediction.id)).limit(limit)
+        res = await db.execute(q)
+        rows = res.all()
+
+        cards = []
+        for pred, m in rows:
+            model_data = json.loads(m.model_json or "{}")
+            top_scores = model_data.get("top_scores") or []
+            top_score = top_scores[0] if top_scores else None
+
+            hg = m.home_goals
+            ag = m.away_goals
+            if hg is not None and ag is not None:
+                score_str = f"{hg}:{ag}"
+                actual_1x2 = "П1 (Хозяева)" if hg > ag else ("Х (Ничья)" if hg == ag else "П2 (Гости)")
+                total_goals = hg + ag
+                actual_over25 = total_goals >= 3
+                actual_btts = hg >= 1 and ag >= 1
+            else:
+                score_str = "— : —"
+                actual_1x2 = "—"
+                total_goals = None
+                actual_over25 = None
+                actual_btts = None
+
+            cards.append({
+                "id": pred.id,
+                "match_id": m.id,
+                "portfolio": pred.portfolio,
+                "league": m.league_name,
+                "country": m.country,
+                "kickoff_at": pred.kickoff_at.isoformat(),
+                "kickoff_msk": to_msk_str(pred.kickoff_at, "%d.%m.%Y %H:%M"),
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "match_label": pred.match_label,
+                # Прогноз
+                "market": pred.market,
+                "selection": pred.selection,
+                "odds_at_signal": pred.odds_at_signal,
+                "model_prob": pred.model_prob,
+                "model_prob_pct": round(pred.model_prob * 100.0, 1),
+                "bookie_novig_prob": pred.bookie_novig_prob,
+                "ev_pct": pred.ev_pct,
+                "clv_pct": pred.clv_pct,
+                "lambda_home": model_data.get("lambda_home"),
+                "lambda_away": model_data.get("lambda_away"),
+                "top_predicted_score": f"{top_score[0]} ({top_score[1]}%)" if top_score else None,
+                "ai_verdict": pred.ai_verdict,
+                "reasoning": pred.reasoning,
+                # Реальность
+                "home_goals": hg,
+                "away_goals": ag,
+                "score_str": score_str,
+                "actual_1x2": actual_1x2,
+                "total_goals": total_goals,
+                "actual_over25": actual_over25,
+                "actual_btts": actual_btts,
+                # Итог
+                "status": pred.status,
+                "outcome": pred.outcome,
+                "flat_pnl": pred.flat_pnl,
+                "hash_short": pred.record_hash[:12],
+            })
+
+        # Для графика точности берём всю выборку без фильтра WON/LOST (если выбран WON/LOST, график всё равно честный по стратегии)
+        q_chart = (
+            select(ShadowPrediction)
+            .where(ShadowPrediction.status.in_(["WON", "LOST"]))
+        )
+        if pf in ("SHADOW_A", "SHADOW_B", "SHADOW_C"):
+            q_chart = q_chart.where(ShadowPrediction.portfolio == pf)
+        if league.strip():
+            q_chart = q_chart.where(ShadowPrediction.league_name.ilike(f"%{league.strip()}%"))
+        q_chart = q_chart.order_by(ShadowPrediction.kickoff_at.asc(), ShadowPrediction.id.asc())
+        chart_rows = (await db.execute(q_chart)).scalars().all()
+
+        chart_input = [
+            {
+                "id": p.id,
+                "match_label": p.match_label,
+                "kickoff_at": p.kickoff_at.isoformat(),
+                "kickoff_msk": to_msk_str(p.kickoff_at, "%d.%m"),
+                "model_prob": p.model_prob,
+                "bookie_novig_prob": p.bookie_novig_prob,
+                "odds_at_signal": p.odds_at_signal,
+                "status": p.status,
+                "outcome": p.outcome,
+                "flat_pnl": p.flat_pnl,
+            }
+            for p in chart_rows
+        ]
+        accuracy_data = build_accuracy_series(chart_input, rolling_window=10)
+
+        return {
+            "portfolio": pf,
+            "summary": accuracy_data["summary"],
+            "series": accuracy_data["series"],
+            "cards": cards,
         }
 
     # ---------------- Proof-of-Truth Lab (Live Audit + Real SStats Walk-Forward) ----------------

@@ -237,7 +237,26 @@ def test_sports_news_classifier_and_matcher() -> None:
     assert text_mentions_team("Chelsea goalkeeper doubt for weekend", "Arsenal") is False
 
 
+
+
+def test_build_accuracy_series() -> None:
+    from core.truth_engine import build_accuracy_series
+    rows = [
+        {"id": 1, "match_label": "A vs B", "kickoff_at": "2026-12-10T18:00:00Z", "kickoff_msk": "10.12", "model_prob": 0.55, "bookie_novig_prob": 0.50, "odds_at_signal": 2.00, "status": "WON", "outcome": 1, "flat_pnl": 1.0},
+        {"id": 2, "match_label": "C vs D", "kickoff_at": "2026-12-11T18:00:00Z", "kickoff_msk": "11.12", "model_prob": 0.45, "bookie_novig_prob": 0.42, "odds_at_signal": 2.30, "status": "LOST", "outcome": 0, "flat_pnl": -1.0},
+        {"id": 3, "match_label": "E vs F", "kickoff_at": "2026-12-12T18:00:00Z", "kickoff_msk": "12.12", "model_prob": 0.60, "bookie_novig_prob": 0.55, "odds_at_signal": 1.85, "status": "WON", "outcome": 1, "flat_pnl": 0.85},
+    ]
+    res = build_accuracy_series(rows)
+    assert res["summary"]["total"] == 3
+    assert res["summary"]["won"] == 2
+    assert res["summary"]["winrate_pct"] == 66.7
+    assert res["summary"]["flat_pnl_units"] == 0.85
+    assert len(res["series"]) == 3
+    assert res["series"][-1]["cum_winrate_pct"] == 66.7
+
+
 if __name__ == "__main__":
+    test_build_accuracy_series()
     test_sports_news_classifier_and_matcher()
     test_hash_stability_naive_vs_aware()
     test_utc_normalization()
