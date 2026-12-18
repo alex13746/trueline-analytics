@@ -723,6 +723,129 @@ class BzzoiroClient:
 
 
 
+
+    # -------- v3.7 Complete Free Bzzoiro API v2 Reserves --------
+    async def get_event_metadata(self, event_id: int) -> dict | None:
+        """Цвета формы (kit colours), интересные факты и AI-превью матча (/events/{id}/metadata/)."""
+        res = await self._get(f"/api/v2/events/{int(event_id)}/metadata/", cache_ttl=7200, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_broadcasts_schedule(
+        self,
+        country_code: str | None = "RU",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        league_id: int | None = None,
+        limit: int = 80,
+    ) -> list[dict]:
+        """Глобальная телепрограмма (/api/v2/broadcasts/), по умолчанию 7 дней вперёд."""
+        params: dict[str, Any] = {"limit": min(150, limit)}
+        if country_code:
+            params["country_code"] = country_code.strip().upper()
+        if date_from:
+            params["date_from"] = date_from
+        if date_to:
+            params["date_to"] = date_to
+        if league_id:
+            params["league_id"] = int(league_id)
+        res = await self._get("/api/v2/broadcasts/", params=params, cache_ttl=900, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("broadcasts") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_fixture_changes(
+        self,
+        since_hours: int = 48,
+        change: str | None = None,
+        league_id: int | None = None,
+        limit: int = 80,
+    ) -> dict:
+        """Лента изменений расписания: переносы времени, статусов, стадионов, новые трансляции."""
+        hrs = max(1, min(168, int(since_hours)))
+        since_iso = (datetime.now(timezone.utc) - timedelta(hours=hrs)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        params: dict[str, Any] = {"since": since_iso, "limit": min(200, limit)}
+        if change:
+            params["change"] = change
+        if league_id:
+            params["league_id"] = int(league_id)
+        res = await self._get("/api/v2/fixtures/changes/", params=params, cache_ttl=300, allow_404=True)
+        if isinstance(res, dict):
+            return res
+        return {"since": since_iso, "count": 0, "changes": []}
+
+    async def get_player_market_value(self, player_id: int) -> list[dict]:
+        """История рыночной стоимости игрока в EUR (/players/{id}/market-value/)."""
+        res = await self._get(f"/api/v2/players/{int(player_id)}/market-value/", cache_ttl=86400, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("history") or res.get("market_values") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_player_social(self, player_id: int, media_type: str | None = None) -> list[dict]:
+        params = {"type": media_type} if media_type else None
+        res = await self._get(f"/api/v2/players/{int(player_id)}/social/", params=params, cache_ttl=1800, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("items") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_team_player_stats(
+        self,
+        team_id: int,
+        season_id: int | None = None,
+        league_id: int | None = None,
+    ) -> list[dict]:
+        """Сезонная статистика всех игроков клуба (/teams/{id}/player-stats/)."""
+        params: dict[str, Any] = {}
+        if season_id:
+            params["season_id"] = int(season_id)
+        if league_id:
+            params["league_id"] = int(league_id)
+        res = await self._get(f"/api/v2/teams/{int(team_id)}/player-stats/", params=params or None, cache_ttl=3600, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("players") or res.get("stats") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_team_social(self, team_id: int, media_type: str | None = None) -> list[dict]:
+        params = {"type": media_type} if media_type else None
+        res = await self._get(f"/api/v2/teams/{int(team_id)}/social/", params=params, cache_ttl=1800, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("items") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_venue_competitions(self, venue_id: int) -> list[dict]:
+        res = await self._get(f"/api/v2/venues/{int(venue_id)}/competitions/", cache_ttl=86400 * 7, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("competitions") or res.get("leagues") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_referee_matches(self, referee_id: int, limit: int = 15) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/referees/{int(referee_id)}/matches/",
+            params={"status": "finished", "limit": min(50, limit)},
+            cache_ttl=3600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("matches") or res.get("events") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_manager_matches(self, manager_id: int, limit: int = 15) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/managers/{int(manager_id)}/matches/",
+            params={"status": "finished", "limit": min(50, limit)},
+            cache_ttl=3600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("matches") or res.get("events") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_manager_social(self, manager_id: int, media_type: str | None = None) -> list[dict]:
+        params = {"type": media_type} if media_type else None
+        res = await self._get(f"/api/v2/managers/{int(manager_id)}/social/", params=params, cache_ttl=1800, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("items") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
     async def get_event_heatmaps(self, event_id: int) -> list[dict]:
         res = await self._get(f"/api/v2/events/{int(event_id)}/heatmaps/", cache_ttl=3600, allow_404=True)
         if isinstance(res, dict):
@@ -962,10 +1085,16 @@ def parse_bzzoiro_consensus_odds_rows(rows: list[dict]) -> dict[int, dict]:
         ev_id = _to_int(r.get("event_id") or (r.get("event") or {}).get("id") if isinstance(r.get("event"), dict) else r.get("event_id"))
         if not ev_id:
             continue
-        mk = mk_map.get(str(r.get("market") or "").strip().lower())
+        raw_mk = str(r.get("market") or "").strip().lower()
+        mk = mk_map.get(raw_mk)
         sel = sel_map.get(str(r.get("outcome") or "").strip())
         if not mk or not sel:
             continue
+        if mk == "CORNERS":
+            line_val = _to_float(r.get("line"))
+            if line_val is not None and abs(line_val - 9.5) > 0.05:
+                continue
+            mk = "CORNERS_95"
 
         cur = _to_float(r.get("decimal_odds"))
         opn = _to_float(r.get("opening_decimal_odds"))
@@ -1997,3 +2126,151 @@ def normalize_heatmaps(
         })
     out.sort(key=lambda r: (0 if r["side"] == "home" else (1 if r["side"] == "away" else 2), -r["touches"]))
     return out[:30]
+
+
+def extract_corners_prob_over_95(pred_raw: dict | None) -> float | None:
+    """Извлекает вероятность ТБ 9.5 угловых (0..1) из ответа /events/{id}/prediction/."""
+    if not isinstance(pred_raw, dict):
+        return None
+    markets = pred_raw.get("markets") if isinstance(pred_raw.get("markets"), dict) else pred_raw
+    c_blk = markets.get("corners") if isinstance(markets, dict) else None
+    if not isinstance(c_blk, dict):
+        return None
+    val = c_blk.get("prob_over_95")
+    if val is None:
+        return None
+    p = _to_float(val)
+    if p is None:
+        return None
+    if p > 1.0:
+        p = p / 100.0
+    return round(p, 4) if 0.05 <= p <= 0.95 else None
+
+
+def extract_total_corners_from_stats(stats_raw: dict | None) -> int | None:
+    """Извлекает фактическую сумму угловых матча из /events/{id}/stats/ для расчёта CORNERS_95."""
+    if not isinstance(stats_raw, dict):
+        return None
+    for side_key in ("periods", "statistics", "stats"):
+        blk = stats_raw.get(side_key)
+        if isinstance(blk, dict):
+            all_blk = blk.get("ALL") or blk.get("all") or blk
+            if isinstance(all_blk, dict):
+                hc = _to_int(all_blk.get("home_corners") or all_blk.get("corners_home"))
+                ac = _to_int(all_blk.get("away_corners") or all_blk.get("corners_away"))
+                if hc is not None and ac is not None:
+                    return hc + ac
+            if isinstance(all_blk, list):
+                for item in all_blk:
+                    if isinstance(item, dict) and "corner" in str(item.get("name") or item.get("key") or "").lower():
+                        hc = _to_int(item.get("home") or item.get("home_value"))
+                        ac = _to_int(item.get("away") or item.get("away_value"))
+                        if hc is not None and ac is not None:
+                            return hc + ac
+    hc = _to_int(stats_raw.get("home_corners"))
+    ac = _to_int(stats_raw.get("away_corners"))
+    if hc is not None and ac is not None:
+        return hc + ac
+    hs = stats_raw.get("home_stats") if isinstance(stats_raw.get("home_stats"), dict) else {}
+    as_ = stats_raw.get("away_stats") if isinstance(stats_raw.get("away_stats"), dict) else {}
+    hc2 = _to_int(hs.get("corner_kicks") or hs.get("corners"))
+    ac2 = _to_int(as_.get("corner_kicks") or as_.get("corners"))
+    if hc2 is not None and ac2 is not None:
+        return hc2 + ac2
+    return None
+
+
+def normalize_event_metadata(meta_raw: dict | None) -> dict | None:
+    """Нормализует /events/{id}/metadata/: цвета формы (kit_colours), факты (fun_facts) и превью."""
+    if not isinstance(meta_raw, dict):
+        return None
+    kits = meta_raw.get("kit_colours") or meta_raw.get("kit_colors") or meta_raw.get("kits") or {}
+    home_kit = None
+    away_kit = None
+    if isinstance(kits, dict):
+        hk = kits.get("home")
+        ak = kits.get("away")
+        if isinstance(hk, dict):
+            home_kit = {
+                "primary": str(hk.get("primary") or hk.get("main") or hk.get("shirt") or "").strip(),
+                "secondary": str(hk.get("secondary") or hk.get("number") or "").strip(),
+            }
+        elif isinstance(hk, str) and hk.strip():
+            home_kit = {"primary": hk.strip(), "secondary": ""}
+        if isinstance(ak, dict):
+            away_kit = {
+                "primary": str(ak.get("primary") or ak.get("main") or ak.get("shirt") or "").strip(),
+                "secondary": str(ak.get("secondary") or ak.get("number") or "").strip(),
+            }
+        elif isinstance(ak, str) and ak.strip():
+            away_kit = {"primary": ak.strip(), "secondary": ""}
+
+    raw_facts = meta_raw.get("fun_facts") or meta_raw.get("facts") or meta_raw.get("notes") or []
+    facts: list[str] = []
+    if isinstance(raw_facts, list):
+        for f in raw_facts[:6]:
+            if isinstance(f, dict):
+                txt = str(f.get("text") or f.get("fact") or f.get("title") or "").strip()
+            else:
+                txt = str(f or "").strip()
+            if txt:
+                facts.append(txt[:260])
+
+    preview = str(
+        meta_raw.get("preview")
+        or meta_raw.get("match_preview")
+        or meta_raw.get("ai_preview")
+        or meta_raw.get("summary")
+        or ""
+    ).strip()[:900]
+
+    if not (home_kit or away_kit or facts or preview):
+        return None
+    return {
+        "home_kit": home_kit,
+        "away_kit": away_kit,
+        "fun_facts": facts,
+        "preview": preview,
+    }
+
+
+def normalize_market_value_history(rows: list[dict] | None) -> list[dict]:
+    """Нормализует историю трансферной стоимости игрока в EUR, отсортированную хронологически."""
+    pts: list[dict] = []
+    for r in (rows or []):
+        if not isinstance(r, dict):
+            continue
+        dt = str(r.get("date") or r.get("recorded_at") or r.get("timestamp") or "")[:10]
+        val = _to_float(
+            r.get("market_value_eur")
+            if r.get("market_value_eur") is not None
+            else (r.get("value_eur") if r.get("value_eur") is not None else r.get("value"))
+        )
+        if not dt or val is None or val < 0:
+            continue
+        t_obj = r.get("team") if isinstance(r.get("team"), dict) else {}
+        pts.append({
+            "date": dt,
+            "value_eur": int(round(val)),
+            "team_name": str(r.get("team_name") or t_obj.get("name") or ""),
+        })
+    pts.sort(key=lambda x: x["date"])
+    return pts[-40:]
+
+
+def normalize_social_items(rows: list[dict] | None, limit: int = 8) -> list[dict]:
+    out: list[dict] = []
+    for v in (rows or [])[:limit]:
+        if not isinstance(v, dict):
+            continue
+        url = str(v.get("url") or v.get("video_url") or v.get("link") or v.get("embed_url") or "").strip()
+        if not url:
+            continue
+        out.append({
+            "type": str(v.get("type") or "video"),
+            "title": str(v.get("title") or v.get("text") or "Медиа")[:120],
+            "url": url,
+            "source": str(v.get("source") or v.get("author") or v.get("account_name") or "Media"),
+            "date": str(v.get("published_at") or v.get("created_at") or "")[:10],
+        })
+    return out

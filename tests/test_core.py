@@ -782,7 +782,81 @@ def test_v36_global_and_stage2_features() -> None:
     assert len(hms) == 1 and hms[0]["name"] == "B. Saka" and hms[0]["side"] == "home" and hms[0]["touches"] == 2
 
 
+
+
+def test_v37_bzzoiro_reserves_complete() -> None:
+    from collectors.bzzoiro import (
+        extract_corners_prob_over_95,
+        extract_total_corners_from_stats,
+        normalize_event_metadata,
+        normalize_market_value_history,
+        normalize_social_items,
+        parse_bzzoiro_consensus_odds_rows,
+    )
+    from core.math_engine import compute_match_probabilities, find_value_opportunities
+    from core.truth_engine import evaluate_outcome
+
+    # 1) Total Corners 9.5 parsing + filtering out non-9.5 lines
+    parsed_odds = parse_bzzoiro_consensus_odds_rows([
+        {"event_id": 500, "market": "total_corners", "outcome": "over", "line": 9.5, "decimal_odds": 2.05, "opening_decimal_odds": 2.10},
+        {"event_id": 500, "market": "total_corners", "outcome": "under", "line": 9.5, "decimal_odds": 1.80, "opening_decimal_odds": 1.78},
+        {"event_id": 500, "market": "total_corners", "outcome": "over", "line": 8.5, "decimal_odds": 1.55},
+        {"event_id": 500, "market": "double_chance", "outcome": "1X", "decimal_odds": 1.42},
+        {"event_id": 500, "market": "double_chance", "outcome": "12", "decimal_odds": 1.32},
+        {"event_id": 500, "market": "double_chance", "outcome": "X2", "decimal_odds": 2.10},
+        {"event_id": 500, "market": "draw_no_bet", "outcome": "HOME", "decimal_odds": 1.65},
+        {"event_id": 500, "market": "draw_no_bet", "outcome": "AWAY", "decimal_odds": 2.35},
+    ])
+    assert parsed_odds[500]["odds"]["CORNERS_95"]["OVER"] == 2.05
+    assert parsed_odds[500]["odds"]["CORNERS_95"]["UNDER"] == 1.80
+    assert parsed_odds[500]["odds"]["DC"]["1X"] == 1.42
+    assert parsed_odds[500]["odds"]["DNB"]["HOME"] == 1.65
+
+    # 2) Corners prob extractor + extended value search (DC, DNB, CORNERS_95)
+    c95_p = extract_corners_prob_over_95({"markets": {"corners": {"prob_over_95": 54.0}}})
+    assert c95_p == 0.54
+    probs = compute_match_probabilities(1.9, 1.0)
+    opps = find_value_opportunities(
+        probs,
+        parsed_odds[500]["odds"],
+        min_ev_pct=2.0,
+        max_ev_pct=30.0,
+        bzz_corners_prob_over_95=c95_p,
+    )
+    mk_found = {o.market for o in opps}
+    assert "CORNERS_95" in mk_found or "DC" in mk_found or "DNB" in mk_found
+
+    # 3) Settlement for DC, DNB (including VOID=-1 on draw) & CORNERS_95
+    assert evaluate_outcome("DC", "1X", 1, 1) == 1
+    assert evaluate_outcome("DC", "12", 1, 1) == 0
+    assert evaluate_outcome("DC", "X2", 0, 2) == 1
+    assert evaluate_outcome("DNB", "HOME", 1, 1) == -1  # VOID
+    assert evaluate_outcome("DNB", "HOME", 2, 1) == 1
+    assert evaluate_outcome("DNB", "AWAY", 2, 1) == 0
+    assert evaluate_outcome("CORNERS_95", "OVER", 1, 0, total_corners=10) == 1
+    assert evaluate_outcome("CORNERS_95", "UNDER", 1, 0, total_corners=9) == 1
+    assert extract_total_corners_from_stats({"home_stats": {"corner_kicks": 6}, "away_stats": {"corner_kicks": 5}}) == 11
+
+    # 4) Metadata, Market Value history & Social normalizers
+    meta = normalize_event_metadata({
+        "kit_colours": {"home": {"primary": "#ef4444", "secondary": "#ffffff"}, "away": {"primary": "#1d4ed8"}},
+        "fun_facts": ["Home team won 5 of last 6 meetings."],
+        "preview": "Tight clash expected.",
+    })
+    assert meta is not None and meta["home_kit"]["primary"] == "#ef4444" and len(meta["fun_facts"]) == 1
+
+    mv = normalize_market_value_history([
+        {"date": "2026-06-01", "market_value_eur": 85_000_000, "team_name": "Arsenal"},
+        {"date": "2024-06-01", "market_value_eur": 50_000_000, "team_name": "Arsenal"},
+    ])
+    assert len(mv) == 2 and mv[0]["date"] == "2024-06-01" and mv[1]["value_eur"] == 85_000_000
+
+    soc = normalize_social_items([{"type": "video", "title": "Highlights", "url": "https://youtu.be/abc", "source": "Official"}])
+    assert len(soc) == 1 and soc[0]["url"] == "https://youtu.be/abc"
+
+
 if __name__ == "__main__":
+    test_v37_bzzoiro_reserves_complete()
     test_v36_global_and_stage2_features()
     test_v35_analytics_powerups()
     test_footbolno_open_data_v34()

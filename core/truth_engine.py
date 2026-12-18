@@ -252,7 +252,14 @@ def evaluate_portfolio_truth(portfolio: str, rows: list[dict]) -> AuditReport:
     )
 
 
-def evaluate_outcome(market: str, selection: str, home_goals: int, away_goals: int) -> int | None:
+def evaluate_outcome(
+    market: str,
+    selection: str,
+    home_goals: int,
+    away_goals: int,
+    total_corners: int | None = None,
+) -> int | None:
+    """Возвращает 1 (WON), 0 (LOST), -1 (VOID / возврат при ничьей на DNB) или None."""
     if market == "1X2":
         if selection == "HOME":
             return 1 if home_goals > away_goals else 0
@@ -272,6 +279,25 @@ def evaluate_outcome(market: str, selection: str, home_goals: int, away_goals: i
             return 1 if both else 0
         if selection == "NO":
             return 1 if not both else 0
+    elif market == "DC":
+        if selection == "1X":
+            return 1 if home_goals >= away_goals else 0
+        if selection == "12":
+            return 1 if home_goals != away_goals else 0
+        if selection == "X2":
+            return 1 if away_goals >= home_goals else 0
+    elif market == "DNB":
+        if home_goals == away_goals:
+            return -1  # VOID (возврат ставки при ничьей)
+        if selection == "HOME":
+            return 1 if home_goals > away_goals else 0
+        if selection == "AWAY":
+            return 1 if away_goals > home_goals else 0
+    elif market == "CORNERS_95" and total_corners is not None:
+        if selection == "OVER":
+            return 1 if int(total_corners) >= 10 else 0
+        if selection == "UNDER":
+            return 1 if int(total_corners) <= 9 else 0
     return None
 
 

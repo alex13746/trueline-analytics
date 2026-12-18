@@ -244,6 +244,7 @@ def find_value_opportunities(
     min_odds: float | None = None,
     max_odds: float | None = None,
     max_margin_pct: float | None = None,
+    bzz_corners_prob_over_95: float | None = None,
 ) -> list[ValueOpportunity]:
     """
     Находит валуйные возможности в окне [min_ev_pct, max_ev_pct].
@@ -256,11 +257,24 @@ def find_value_opportunities(
     hi_odds = _settings.max_odds if max_odds is None else max_odds
     margin_cap = _settings.max_bookie_margin_pct if max_margin_pct is None else max_margin_pct
 
+    non_draw = max(1e-6, probs.p_home + probs.p_away)
     model_map = {
         "1X2": {"HOME": probs.p_home, "DRAW": probs.p_draw, "AWAY": probs.p_away},
         "OU_2_5": {"OVER": probs.p_over_25, "UNDER": probs.p_under_25},
         "BTTS": {"YES": probs.p_btts_yes, "NO": probs.p_btts_no},
+        "DC": {
+            "1X": min(0.995, probs.p_home + probs.p_draw),
+            "12": min(0.995, probs.p_home + probs.p_away),
+            "X2": min(0.995, probs.p_away + probs.p_draw),
+        },
+        "DNB": {
+            "HOME": probs.p_home / non_draw,
+            "AWAY": probs.p_away / non_draw,
+        },
     }
+    if bzz_corners_prob_over_95 is not None and 0.05 <= float(bzz_corners_prob_over_95) <= 0.95:
+        pc = float(bzz_corners_prob_over_95)
+        model_map["CORNERS_95"] = {"OVER": pc, "UNDER": 1.0 - pc}
 
     opportunities: list[ValueOpportunity] = []
     for market, odds_dict in market_odds.items():

@@ -8,6 +8,8 @@ from collectors.bzzoiro import (
     analyze_two_legged_tie,
     compute_confirmed_lineup_delta,
     compute_fatigue_index,
+    extract_corners_prob_over_95,
+    extract_total_corners_from_stats,
     summarize_referee_profile,
     build_split_from_team_fixtures,
     bzzoiro_img_url,
@@ -204,7 +206,7 @@ class AnalyticsPipeline:
 
         # 3. Пакетные консенсусные коэффициенты (1X2, OU_2_5, BTTS) с opening_decimal_odds и movement
         odds_rows: list[dict] = []
-        for mk in ("1x2", "over_under_25", "btts", "double_chance", "draw_no_bet"):
+        for mk in ("1x2", "over_under_25", "btts", "double_chance", "draw_no_bet", "total_corners"):
             rows = await self.bzz.get_odds_feed(market=mk, is_live=False, limit=200, max_pages=2)
             odds_rows.extend(rows)
         odds_by_event = parse_bzzoiro_consensus_odds_rows(odds_rows)
@@ -897,7 +899,7 @@ class AnalyticsPipeline:
 
         # Обновляем пакетные кэфы с opening/movement
         odds_rows: list[dict] = []
-        for mk in ("1x2", "over_under_25", "btts", "double_chance", "draw_no_bet"):
+        for mk in ("1x2", "over_under_25", "btts", "double_chance", "draw_no_bet", "total_corners"):
             odds_rows.extend(await self.bzz.get_odds_feed(market=mk, is_live=False, limit=200, max_pages=2))
         odds_by_event = parse_bzzoiro_consensus_odds_rows(odds_rows)
 
@@ -942,7 +944,8 @@ class AnalyticsPipeline:
             lam_a = float(model_data.get("lambda_away") or m.away_xg_avg or 1.15)
             rho_val = -0.11 if model_data.get("derby") else -0.09
             probs = compute_match_probabilities(lam_h, lam_a, rho=rho_val)
-            opps = find_value_opportunities(probs, odds_map)
+            c95_prob = extract_corners_prob_over_95(model_data.get('bzz_benchmark'))
+            opps = find_value_opportunities(probs, odds_map, bzz_corners_prob_over_95=c95_prob)
 
             model_data["odds"] = odds_map
             if ev_pack.get("opening"):
@@ -1140,7 +1143,7 @@ class AnalyticsPipeline:
                     parts.append(f"{m.away_team} без: {', '.join(a_delta['missing_stars'][:3])}")
                 summary_txt = " | ".join(parts) if parts else "Оптимальные стартовые составы"
 
-                opps = find_value_opportunities(probs, md.get("odds") or {})
+                opps = find_value_opportunities(probs, md.get("odds") or {}, bzz_corners_prob_over_95=extract_corners_prob_over_95(md.get("bzz_benchmark")))
                 sig_txt = ""
                 if opps:
                     b0 = opps[0]
@@ -1214,7 +1217,21 @@ class AnalyticsPipeline:
             if not match:
                 continue
             if match.status == "FINISHED" and match.home_goals is not None and match.away_goals is not None:
-                outcome = evaluate_outcome(pred.market, pred.selection, match.home_goals, match.away_goals)
+                tot_corners = None
+                if pred.market == "CORNERS_95":
+                    bzz_id_c = decode_bzzoiro_external_id(match.external_id)
+                    st_c = await self.bzz.get_event_stats(bzz_id_c, is_live=False)
+                    tot_corners = extract_total_corners_from_stats(st_c)
+                outcome = evaluate_outcome(
+                    pred.market, pred.selection, match.home_goals, match.away_goals, total_corners=tot_corners
+                )
+                if outcome == -1:
+                    pred.outcome = None
+                    pred.status = "VOID"
+                    pred.flat_pnl = 0.0
+                    pred.settled_at = now
+                    settled_cnt += 1
+                    continue
                 if outcome is not None:
                     pred.outcome = outcome
                     pred.status = "WON" if outcome == 1 else "LOST"

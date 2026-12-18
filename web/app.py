@@ -16,6 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
     analyze_two_legged_tie,
+    extract_corners_prob_over_95,
+    normalize_event_metadata,
+    normalize_market_value_history,
+    normalize_social_items,
     summarize_referee_profile,
     aggregate_player_match_log,
     bzzoiro_img_url,
@@ -128,7 +132,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.6.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.7.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -949,7 +953,7 @@ def create_app() -> FastAPI:
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
             resolved = await bzz.resolve_top_leagues(settings.load_leagues_config())
-            det, odds_raw, pm_raw, pred_raw, lu_raw, bc_ru, vids_raw = await asyncio.gather(
+            det, odds_raw, pm_raw, pred_raw, lu_raw, bc_ru, vids_raw, meta_raw = await asyncio.gather(
                 bzz.get_event_detail(bzz_event_id),
                 bzz.get_event_odds(bzz_event_id),
                 bzz.get_event_polymarket(bzz_event_id),
@@ -957,6 +961,7 @@ def create_app() -> FastAPI:
                 bzz.get_event_lineups(bzz_event_id),
                 bzz.get_event_broadcasts(bzz_event_id, country_code="RU"),
                 bzz.get_event_social(bzz_event_id, media_type="video"),
+                bzz.get_event_metadata(bzz_event_id),
             )
             bc_list = bc_ru if bc_ru else (await bzz.get_event_broadcasts(bzz_event_id, country_code=None))[:8]
         if not det:
@@ -1084,6 +1089,7 @@ def create_app() -> FastAPI:
                     }
                     for b in (bc_list or [])[:8] if isinstance(b, dict)
                 ],
+                "metadata": normalize_event_metadata(meta_raw),
                 "videos": [
                     {
                         "title": str(v.get("title") or v.get("text") or "Видеообзор")[:120],
@@ -1097,6 +1103,152 @@ def create_app() -> FastAPI:
 
 
     # ---------------- Stage 3: Global Search, Team / Player / Manager Profiles & Transfers Hub ----------------
+
+    # ---------------- v3.7: TV Schedule (/broadcasts/) & Fixture Change Feed (/fixtures/changes/) ----------------
+    @app.get("/api/tv/schedule")
+    async def api_tv_schedule(
+        country_code: str = Query("RU"),
+        limit: int = Query(80, ge=10, le=150),
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            return {"country_code": country_code, "items": []}
+
+        cc = country_code.strip().upper()
+        cc_param = None if cc in ("", "ALL") else cc
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            raw_rows = await bzz.get_broadcasts_schedule(country_code=cc_param, limit=limit)
+
+        grouped: dict[int, dict] = {}
+        ext_ids: list[int] = []
+        for r in (raw_rows or []):
+            if not isinstance(r, dict):
+                continue
+            ev = r.get("event") if isinstance(r.get("event"), dict) else {}
+            eid = r.get("event_id") or ev.get("id")
+            if not eid:
+                continue
+            eid_i = int(eid)
+            ch_obj = r.get("channel") if isinstance(r.get("channel"), dict) else {}
+            ch_name = str(r.get("channel_name") or ch_obj.get("name") or r.get("name") or "ТВ-канал").strip()
+            ch_cc = str(r.get("country_code") or ch_obj.get("country_code") or cc_param or "").strip().upper()
+
+            if eid_i not in grouped:
+                ko_raw = r.get("event_date") or ev.get("event_date") or r.get("kickoff_at") or ""
+                dt_msk = ""
+                if ko_raw:
+                    try:
+                        dt_obj = datetime.fromisoformat(str(ko_raw).replace("Z", "+00:00"))
+                        dt_msk = to_msk_str(dt_obj, "%d.%m %H:%M")
+                    except Exception:
+                        dt_msk = str(ko_raw)[:16]
+                h_obj = ev.get("home_team") if isinstance(ev.get("home_team"), dict) else {}
+                a_obj = ev.get("away_team") if isinstance(ev.get("away_team"), dict) else {}
+                lg_obj = ev.get("league") if isinstance(ev.get("league"), dict) else {}
+                h_id = r.get("home_team_id") or ev.get("home_team_id") or h_obj.get("id")
+                a_id = r.get("away_team_id") or ev.get("away_team_id") or a_obj.get("id")
+                grouped[eid_i] = {
+                    "bzz_event_id": eid_i,
+                    "kickoff_raw": str(ko_raw),
+                    "kickoff_msk": dt_msk,
+                    "league": str(r.get("league_name") or ev.get("league_name") or lg_obj.get("name") or ""),
+                    "home_team_id": h_id,
+                    "away_team_id": a_id,
+                    "home_team": str(r.get("home_team") or ev.get("home_team") or h_obj.get("name") or "Хозяева"),
+                    "away_team": str(r.get("away_team") or ev.get("away_team") or a_obj.get("name") or "Гости"),
+                    "home_logo": bzzoiro_img_url("team", h_id),
+                    "away_logo": bzzoiro_img_url("team", a_id),
+                    "channels": [],
+                }
+                ext_ids.append(encode_bzzoiro_external_id(eid_i))
+
+            lbl = f"{ch_name} ({ch_cc})" if (ch_cc and not cc_param) else ch_name
+            if lbl not in grouped[eid_i]["channels"]:
+                grouped[eid_i]["channels"].append(lbl)
+
+        local_map: dict[int, int] = {}
+        if ext_ids:
+            m_res = await db.execute(select(Match.id, Match.external_id).where(Match.external_id.in_(ext_ids)))
+            local_map = {ext: mid for mid, ext in m_res.all()}
+
+        items = []
+        for eid_i, row in grouped.items():
+            row["match_id"] = local_map.get(encode_bzzoiro_external_id(eid_i))
+            items.append(row)
+        items.sort(key=lambda x: x["kickoff_raw"])
+        return {"country_code": cc, "count": len(items), "items": items[:80]}
+
+    @app.get("/api/fixtures/changes")
+    async def api_fixture_changes(
+        since_hours: int = Query(48, ge=1, le=168),
+        change_type: str = Query(""),
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            return {"count": 0, "changes": []}
+
+        ch_param = change_type.strip() or None
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            raw = await bzz.get_fixture_changes(since_hours=since_hours, change=ch_param, limit=100)
+
+        raw_changes = raw.get("changes") or []
+        ext_ids = [
+            encode_bzzoiro_external_id(int(c["event_id"]))
+            for c in raw_changes
+            if isinstance(c, dict) and c.get("event_id")
+        ]
+        local_map: dict[int, int] = {}
+        if ext_ids:
+            m_res = await db.execute(select(Match.id, Match.external_id).where(Match.external_id.in_(ext_ids)))
+            local_map = {ext: mid for mid, ext in m_res.all()}
+
+        type_ru = {
+            "kickoff": "Перенос времени",
+            "status": "Смена статуса",
+            "venue": "Смена стадиона",
+            "broadcast_added": "Добавлена ТВ-трансляция",
+        }
+        items = []
+        for c in raw_changes[:100]:
+            if not isinstance(c, dict):
+                continue
+            eid = c.get("event_id")
+            ch_code = str(c.get("change") or "").strip().lower()
+            changed_at = str(c.get("changed_at") or "")
+            changed_msk = changed_at[:16].replace("T", " ")
+            try:
+                changed_msk = to_msk_str(datetime.fromisoformat(changed_at.replace("Z", "+00:00")), "%d.%m %H:%M")
+            except Exception:
+                pass
+            ev_dt = str(c.get("event_date") or "")
+            ev_msk = ev_dt[:16].replace("T", " ")
+            try:
+                ev_msk = to_msk_str(datetime.fromisoformat(ev_dt.replace("Z", "+00:00")), "%d.%m %H:%M")
+            except Exception:
+                pass
+
+            old_v = c.get("old_value") or c.get("previous") or c.get("from")
+            new_v = c.get("new_value") or c.get("current") or c.get("to") or c.get("channel_name") or c.get("venue_name")
+            details = f"{old_v} → {new_v}" if (old_v and new_v) else (str(new_v) if new_v else "")
+            items.append({
+                "bzz_event_id": int(eid) if eid else None,
+                "match_id": local_map.get(encode_bzzoiro_external_id(int(eid))) if eid else None,
+                "change": ch_code,
+                "change_label": type_ru.get(ch_code, ch_code or "Изменение"),
+                "changed_msk": changed_msk,
+                "kickoff_msk": ev_msk,
+                "league": str(c.get("league_name") or ""),
+                "home_team": str(c.get("home_team") or ""),
+                "away_team": str(c.get("away_team") or ""),
+                "details": details,
+            })
+        return {"count": len(items), "since": raw.get("since"), "changes": items}
+
     @app.get("/api/search")
     async def api_global_search(
         q: str = Query(..., min_length=2, max_length=80),
@@ -1165,7 +1317,7 @@ def create_app() -> FastAPI:
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
-            det, ratings_rows, form_raw, squad_raw, up_raw, fin_raw, ledger_raw, routes_raw = await asyncio.gather(
+            det, ratings_rows, form_raw, squad_raw, up_raw, fin_raw, ledger_raw, routes_raw, t_pstats_raw, t_social_raw = await asyncio.gather(
                 bzz.get_team_detail(team_id),
                 bzz.get_ratings(team_id=team_id, limit=5),
                 bzz.get_team_form(team_id, last=20, league_id=None),
@@ -1174,6 +1326,8 @@ def create_app() -> FastAPI:
                 bzz.get_team_fixtures(team_id, status="finished", limit=12),
                 bzz.get_transfer_ledger(team_id=team_id),
                 bzz.get_transfer_routes(team_id=team_id, min_moves=2, limit=12),
+                bzz.get_team_player_stats(team_id),
+                bzz.get_team_social(team_id),
             )
             # Если фильтр 90 дней пуст (межсезонье), берём более широкое окно 365 дней
             if not squad_raw:
@@ -1186,6 +1340,9 @@ def create_app() -> FastAPI:
                 spells = await bzz.get_manager_career(int(coach_id), window=10)
                 if spells and isinstance(spells[0], dict):
                     coach_effect = spells[0].get("appointment_effect")
+            v_obj_tmp = (det or {}).get("venue") if isinstance((det or {}).get("venue"), dict) else {}
+            v_id_tmp = v_obj_tmp.get("id") or (det or {}).get("venue_id")
+            venue_comps_raw = await bzz.get_venue_competitions(int(v_id_tmp)) if v_id_tmp else []
 
         if not det and not ratings_rows and not squad_raw:
             raise HTTPException(status_code=404, detail="Профиль клуба не найден в Bzzoiro API")
@@ -1280,6 +1437,29 @@ def create_app() -> FastAPI:
             "squad": squad_norm[:40],
             "upcoming": [_fmt_fx(p) for p in parsed_up[:8]],
             "recent": [_fmt_fx(p) for p in parsed_fin[:12]],
+            "venue_competitions": [
+                str(vc.get("name") or vc.get("league_name") or ((vc.get("league") or {}).get("name") if isinstance(vc.get("league"), dict) else "") if isinstance(vc, dict) else vc)
+                for vc in (venue_comps_raw or [])[:8] if vc
+            ],
+            "season_player_stats": sorted(
+                [
+                    {
+                        "player_id": ps.get("player_id") or ((ps.get("player") or {}).get("id") if isinstance(ps.get("player"), dict) else None),
+                        "name": str(ps.get("player_name") or ((ps.get("player") or {}).get("name") if isinstance(ps.get("player"), dict) else None) or ps.get("name") or "Игрок"),
+                        "photo": bzzoiro_img_url("player", ps.get("player_id") or ((ps.get("player") or {}).get("id") if isinstance(ps.get("player"), dict) else None), transparent=True, sor=True),
+                        "position": str(ps.get("specific_position") or ps.get("position") or ""),
+                        "matches": ps.get("matches") or ps.get("appearances") or 0,
+                        "minutes": ps.get("minutes_played") or ps.get("minutes") or 0,
+                        "goals": ps.get("goals") or 0,
+                        "assists": ps.get("assists") or ps.get("goal_assist") or 0,
+                        "xg": round(float(ps.get("expected_goals") or ps.get("xg") or 0), 2),
+                        "avg_bsd": round(float(ps.get("avg_bsd_rating") or ps.get("bsd_rating") or ps.get("avg_rating")), 2) if (ps.get("avg_bsd_rating") or ps.get("bsd_rating") or ps.get("avg_rating")) else None,
+                    }
+                    for ps in (t_pstats_raw or []) if isinstance(ps, dict)
+                ],
+                key=lambda x: (-(x["goals"] or 0), -(x["assists"] or 0), -(x["minutes"] or 0)),
+            )[:25],
+            "social": normalize_social_items(t_social_raw, limit=6),
             "transfer_ledger": ledger_obj,
             "transfer_routes": [
                 {
@@ -1316,12 +1496,14 @@ def create_app() -> FastAPI:
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
-            bio, stats_raw, career_raw, transfers_raw, nat_raw = await asyncio.gather(
+            bio, stats_raw, career_raw, transfers_raw, nat_raw, mv_raw, p_social_raw = await asyncio.gather(
                 bzz.get_player_detail(player_id),
                 bzz.get_player_stats(player_id, limit=25),
                 bzz.get_player_career(player_id),
                 bzz.get_player_transfers(player_id),
                 bzz.get_player_national_team(player_id),
+                bzz.get_player_market_value(player_id),
+                bzz.get_player_social(player_id),
             )
         if not bio:
             raise HTTPException(status_code=404, detail="Профиль игрока не найден в Bzzoiro API")
@@ -1354,6 +1536,8 @@ def create_app() -> FastAPI:
             "career": (career_raw or [])[:15],
             "transfers": (transfers_raw or [])[:15],
             "national_team": nat_raw,
+            "market_value_history": normalize_market_value_history(mv_raw),
+            "social": normalize_social_items(p_social_raw, limit=6),
         }
 
     @app.get("/api/managers/{manager_id}/profile")
@@ -1366,9 +1550,11 @@ def create_app() -> FastAPI:
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
-            det, career_raw = await asyncio.gather(
+            det, career_raw, m_matches_raw, m_social_raw = await asyncio.gather(
                 bzz.get_manager_detail(manager_id),
                 bzz.get_manager_career(manager_id, window=10),
+                bzz.get_manager_matches(manager_id, limit=15),
+                bzz.get_manager_social(manager_id),
             )
         if not det:
             raise HTTPException(status_code=404, detail="Профиль тренера не найден в Bzzoiro API")
@@ -1397,6 +1583,20 @@ def create_app() -> FastAPI:
                 "tactical_styles": (det.get("tactical_styles") or [])[:6],
             },
             "career": (career_raw or [])[:12],
+            "recent_matches": [
+                {
+                    "bzz_event_id": p["bzz_event_id"],
+                    "kickoff_msk": to_msk_str(p["kickoff_at"], "%d.%m.%Y"),
+                    "league": p["league_name"],
+                    "home_team": p["home_team"],
+                    "away_team": p["away_team"],
+                    "home_goals": p["home_goals"],
+                    "away_goals": p["away_goals"],
+                }
+                for raw_m in (m_matches_raw or [])[:15]
+                if (p := parse_bzzoiro_event(raw_m))
+            ],
+            "social": normalize_social_items(m_social_raw, limit=5),
         }
 
 
@@ -1409,11 +1609,30 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Для профиля судьи требуется BZZOIRO_API_KEY")
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
-            ref_raw = await bzz.get_referee_detail(referee_id)
+            ref_raw, ref_matches_raw = await asyncio.gather(
+                bzz.get_referee_detail(referee_id),
+                bzz.get_referee_matches(referee_id, limit=15),
+            )
         prof = summarize_referee_profile(ref_raw)
         if not prof:
             raise HTTPException(status_code=404, detail="Профиль судьи не найден в Bzzoiro API")
-        return {"referee": prof, "raw": ref_raw}
+        recent_matches = []
+        for rm in (ref_matches_raw or [])[:15]:
+            pe = parse_bzzoiro_event(rm)
+            if not pe:
+                continue
+            recent_matches.append({
+                "bzz_event_id": pe["bzz_event_id"],
+                "kickoff_msk": to_msk_str(pe["kickoff_at"], "%d.%m.%Y"),
+                "league": pe["league_name"],
+                "home_team": pe["home_team"],
+                "away_team": pe["away_team"],
+                "home_goals": pe["home_goals"],
+                "away_goals": pe["away_goals"],
+                "yellow_cards": rm.get("yellow_cards") or rm.get("total_yellow_cards"),
+                "red_cards": rm.get("red_cards") or rm.get("total_red_cards"),
+            })
+        return {"referee": prof, "recent_matches": recent_matches, "raw": ref_raw}
 
     @app.get("/api/transfers/feed")
     async def api_transfers_feed(
@@ -1637,7 +1856,8 @@ def create_app() -> FastAPI:
                 )
             probs = compute_match_probabilities(lam_h, lam_a)
 
-            opps = find_value_opportunities(probs, odds_map, min_ev_pct=-5.0) if odds_map else []
+            c95_prob_scr = extract_corners_prob_over_95(model_data.get('bzz_benchmark'))
+            opps = find_value_opportunities(probs, odds_map, min_ev_pct=-5.0, bzz_corners_prob_over_95=c95_prob_scr) if odds_map else []
             best_opp = opps[0] if opps else None
             best_ev = best_opp.ev_pct if best_opp else 0.0
 
@@ -1930,6 +2150,10 @@ def create_app() -> FastAPI:
                         for v in (vids or [])[:6] if isinstance(v, dict) and (v.get("url") or v.get("video_url") or v.get("link"))
                     ]
                     dirty_model = True
+                if model_data.get("metadata") is None:
+                    meta_raw_m = await bzz.get_event_metadata(bzz_id)
+                    model_data["metadata"] = normalize_event_metadata(meta_raw_m) or {}
+                    dirty_model = True
                 if model_data.get("polymarket") is None:
                     pm = await bzz.get_event_polymarket(bzz_id)
                     if pm:
@@ -2117,6 +2341,7 @@ def create_app() -> FastAPI:
                 "lineup_alert": model_data.get("lineup_alert"),
                 "broadcasts": model_data.get("broadcasts") or [],
                 "videos": model_data.get("videos") or [],
+                "metadata": model_data.get("metadata") or None,
             },
         }
 
@@ -2136,7 +2361,8 @@ def create_app() -> FastAPI:
         lam_h = model_data.get("lambda_home") or 1.4
         lam_a = model_data.get("lambda_away") or 1.1
         probs = compute_match_probabilities(lam_h, lam_a)
-        opps = find_value_opportunities(probs, odds_map, min_ev_pct=-10.0) if odds_map else []
+        c95_prob_ai = extract_corners_prob_over_95(model_data.get('bzz_benchmark'))
+        opps = find_value_opportunities(probs, odds_map, min_ev_pct=-10.0, bzz_corners_prob_over_95=c95_prob_ai) if odds_map else []
 
         if opps:
             best = opps[0]
