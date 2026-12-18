@@ -11,8 +11,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Access & web
-    access_mode: Literal["CLOSED_BETA", "PUBLIC"] = "CLOSED_BETA"
+    # Access & web (Free public portal + separate /admin)
+    access_mode: Literal["CLOSED_BETA", "PUBLIC"] = "PUBLIC"
     app_host: str = "0.0.0.0"
     app_port: int = 8090
     secret_key: str = "trueline-dev-secret-change-in-prod"
@@ -22,20 +22,19 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite+aiosqlite:///./data/trueline.db"
 
-    # Primary Data Provider: auto (Bzzoiro if key set, else SStats) | bzzoiro | sstats
+    # Primary Data Provider: auto | bzzoiro | sstats
     data_provider: Literal["auto", "bzzoiro", "sstats"] = "auto"
 
-    # Bzzoiro Sports Data API v2 (Primary Portal Engine)
+    # Internal Upstream Sports Data Providers
     bzzoiro_api_key: str = ""
     bzzoiro_base_url: str = "https://sports.bzzoiro.com"
     bzzoiro_rate_limit_per_min: int = 50
 
-    # SStats.net API (Historical Walk-Forward Backtester & Fallback)
     sstats_api_key: str = ""
     sstats_base_url: str = "https://api.sstats.net"
     sstats_rate_limit_per_min: int = 25
 
-    # Optional Sharp Line (The Odds API — Pinnacle Sharp vs Soft)
+    # Optional Sharp Line
     the_odds_api_key: str = ""
     oddspapi_api_key: str = ""
 
@@ -54,15 +53,7 @@ class Settings(BaseSettings):
     kelly_fraction: float = 0.25
     max_stake_pct: float = 0.03
 
-    # AI Scout (Shadow C)
-    ai_scout_enabled: bool = False
-    llm_api_key: str = ""
-    llm_base_url: str = "https://api.aitunnel.ru/v1/"
-    llm_fast_model: str = "deepseek-chat"
-    llm_smart_model: str = "deepseek-chat"
-    llm_max_tokens_day: int = 35000
-
-    # Telegram Notary
+    # Telegram Notary (optional)
     tg_notary_enabled: bool = False
     tg_bot_token: str = ""
     tg_notary_chat_id: str = ""

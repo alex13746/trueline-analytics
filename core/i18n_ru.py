@@ -1337,7 +1337,9 @@ def localize_api_payload(obj, parent_key: str = "", mode_hint: str = ""):
         if parent_key == "positions_detailed":
             return [localize_position(x) if isinstance(x, str) else x for x in obj]
         if parent_key == "fun_facts":
-            return [localize_metadata_text(x) if isinstance(x, str) else x for x in obj]
+            return [sanitize_public_text(localize_metadata_text(x)) if isinstance(x, str) else x for x in obj]
+        if parent_key == "factors":
+            return [sanitize_public_text(x) if isinstance(x, str) else x for x in obj]
         if parent_key == "players" and obj and all(isinstance(x, str) for x in obj):
             return [localize_person_name(x) for x in obj]
         if parent_key == "venue_competitions":
@@ -1351,7 +1353,16 @@ def localize_api_payload(obj, parent_key: str = "", mode_hint: str = ""):
 
     out = {}
     for k, v in obj.items():
-        if k in _SKIP_KEYS or v is None:
+        if v is None:
+            out[k] = None
+            continue
+        if k in ("logo", "home_logo", "away_logo", "league_logo", "team_logo", "from_logo", "to_logo", "player_photo", "photo") and isinstance(v, str):
+            out[k] = sanitize_media_url(v)
+            continue
+        if k == "provider" and isinstance(v, str):
+            out[k] = "open"
+            continue
+        if k in _SKIP_KEYS:
             out[k] = v
             continue
 
@@ -1421,8 +1432,10 @@ def localize_api_payload(obj, parent_key: str = "", mode_hint: str = ""):
                     out[k] = v
             elif k == "city":
                 out[k] = _CLUB_WORD_MAP.get(_norm_key(v), COUNTRIES_RU.get(_norm_key(v), v))
+            elif k in ("reasoning", "message", "note", "source", "details", "summary"):
+                out[k] = sanitize_public_text(v)
             else:
-                out[k] = v
+                out[k] = sanitize_public_text(v) if any(w in v.lower() for w in ("bzzoiro", "sstats", "clubelo", "pinnacle", "polymarket", "football-data", "ai-scout", "sports.bzzoiro.com")) else v
             continue
 
         if k == "best_xi" and isinstance(v, dict):
@@ -1441,6 +1454,59 @@ def localize_api_payload(obj, parent_key: str = "", mode_hint: str = ""):
             out[k] = bxi
             continue
 
+        if k == "logos" and isinstance(v, dict):
+            out[k] = {lk: (sanitize_media_url(lv) if isinstance(lv, str) else lv) for lk, lv in v.items()}
+            continue
         out[k] = localize_api_payload(v, parent_key=k, mode_hint=cur_mode)
 
     return out
+
+
+# ---------------------------------------------------------------------
+# 8. САНИТИЗАЦИЯ ПУБЛИЧНЫХ ОТВЕТОВ (СКРЫТИЕ ИСТОЧНИКОВ API КРОМЕ CC BY 4.0)
+# ---------------------------------------------------------------------
+_PROVIDER_SCRUB_RULES: list[tuple[str, str]] = [
+    (r"https?://sports\.bzzoiro\.com/img/(team|league|player|manager|venue|referee)/(\d+)/?\?([^\"\s]*)", r"/api/media/\1/\2?\3"),
+    (r"https?://sports\.bzzoiro\.com/img/(team|league|player|manager|venue|referee)/(\d+)/?", r"/api/media/\1/\2"),
+    (r"\bBzzoiro\s*API\s*v?2?\b", "открытые источники"),
+    (r"\bBzzoiro\b", "открытые источники"),
+    (r"\bSStats\.net\b", "открытые источники"),
+    (r"\bSStats\b", "открытые источники"),
+    (r"\bClubElo\b", "внешний Elo"),
+    (r"\bFootball-Data\.co\.uk\b", "открытые архивы"),
+    (r"\bFootball-Data\b", "открытые архивы"),
+    (r"\bThe\s*Odds\s*API\b", "рыночная линия"),
+    (r"\bOddsPapi\b", "рыночная линия"),
+    (r"\bPinnacle\b", "Эталонная линия"),
+    (r"\bPolymarket\b", "Рынок предсказаний"),
+    (r"\bAI[\-\s]?Scout(\s*v3)?\b", "Модель"),
+    (r"\bBSD\s*Rating\b", "Рейтинг игрока"),
+    (r"\bBSD\b", "Рейтинг"),
+    (r"Bzz\+ClubElo", "ансамбль"),
+]
+
+
+def sanitize_public_text(text: str | None) -> str:
+    """Убирает названия закрытых/внутренних API и ИИ-скаута из публичных текстов, сохраняя footbolno.ru и Open-Meteo (CC BY 4.0)."""
+    if not text:
+        return ""
+    out = str(text)
+    for pat, dst in _PROVIDER_SCRUB_RULES:
+        out = re.sub(pat, dst, out, flags=re.IGNORECASE)
+    return out
+
+
+def sanitize_media_url(url: str | None) -> str | None:
+    """Преобразует любые сохранённые в старой БД прямые ссылки sports.bzzoiro.com/img/... в локальный прокси /api/media/..."""
+    if not url or not isinstance(url, str):
+        return url
+    m = re.match(r"^https?://sports\.bzzoiro\.com/img/(team|league|player|manager|venue|referee)/(\d+)/?(?:\?(.*))?$", url.strip())
+    if not m:
+        return url
+    etype, eid, qs = m.group(1), m.group(2), m.group(3) or ""
+    params = []
+    if "sor=true" in qs or "sor=1" in qs:
+        params.append("sor=1")
+    if "bg=transparent" in qs or "bg=1" in qs:
+        params.append("bg=1")
+    return f"/api/media/{etype}/{eid}" + (f"?{'&'.join(params)}" if params else "")

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Вход в панель управления — TrueLine Stats</title>
+  <style>
+    :root { --bg:#f2f4f7; --nav:#1b2432; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --green:#16a34a; --green-h:#15803d; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; flex-direction:column; }
+    header { background:var(--nav); color:#fff; padding:14px 22px; display:flex; justify-content:space-between; align-items:center; border-bottom:3px solid var(--green); }
+    .brand { font-weight:800; font-size:18px; display:flex; align-items:center; gap:8px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:#22c55e; display:inline-block; }
+    .back { color:#cbd5e1; text-decoration:none; font-size:13px; font-weight:600; }
+    .back:hover { color:#fff; }
+    .wrap { flex:1; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:28px; width:100%; max-width:390px; box-shadow:0 6px 22px rgba(15,23,42,.06); }
+    h1 { margin:0 0 6px; font-size:20px; }
+    p { margin:0 0 18px; color:var(--muted); font-size:13px; }
+    label { display:block; font-size:12px; font-weight:700; color:#334155; margin:12px 0 5px; }
+    input { width:100%; padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; font-size:14px; }
+    input:focus { outline:none; border-color:var(--green); box-shadow:0 0 0 3px rgba(22,163,74,.14); }
+    button { width:100%; margin-top:18px; padding:11px; border:none; border-radius:8px; background:var(--green); color:#fff; font-weight:700; font-size:14px; cursor:pointer; }
+    button:hover { background:var(--green-h); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot"></span>TrueLine <span style="color:#86efac;">Stats</span></div>
+    <a class="back" href="/">← Вернуться на портал</a>
+  </header>
+  <div class="wrap">
+    <div class="card">
+      <h1>Служебный вход</h1>
+      <p>Панель управления и диагностики доступна только администратору.</p>
+      <form method="post" action="/auth/login">
+        <label>Email администратора</label>
+        <input type="email" name="email" required placeholder="admin@trueline.local" autocomplete="username" />
+        <label>Пароль</label>
+        <input type="password" name="password" required placeholder="••••••••" autocomplete="current-password" />
+        <button type="submit">Войти</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>

@@ -1016,7 +1016,50 @@ def test_v39_full_russian_localization() -> None:
     assert "serie a" in expand_league_search_terms("Серия А")
 
 
+
+
+def test_v40_free_portal_no_ai_and_sanitizer() -> None:
+    from collectors.bzzoiro import bzzoiro_img_url
+    from core.i18n_ru import localize_api_payload, sanitize_media_url, sanitize_public_text
+
+    # 1) Media URLs must use local proxy /api/media/... without exposing upstream domain
+    u1 = bzzoiro_img_url("team", 18, transparent=True)
+    assert u1 == "/api/media/team/18?bg=1" and "bzzoiro" not in u1
+    u2 = bzzoiro_img_url("player", 55, transparent=True, sor=True)
+    assert u2 == "/api/media/player/55?sor=1&bg=1"
+
+    # 2) Old DB media URLs are sanitized automatically
+    assert sanitize_media_url("https://sports.bzzoiro.com/img/team/18/?bg=transparent") == "/api/media/team/18?bg=1"
+    assert sanitize_media_url("https://sports.bzzoiro.com/img/player/9/?sor=true&bg=transparent") == "/api/media/player/9?sor=1&bg=1"
+
+    # 3) Public text sanitizer hides upstream APIs & AI Scout, keeps CC BY 4.0 credits intact
+    s1 = sanitize_public_text("Модель v3 (Bzzoiro ratings): EV +5% | Polymarket 62% | Pinnacle 1.95 | AI-Scout: OK")
+    assert "bzzoiro" not in s1.lower() and "polymarket" not in s1.lower() and "pinnacle" not in s1.lower() and "ai-scout" not in s1.lower()
+
+    s2 = sanitize_public_text("Источник: footbolno.ru (CC BY 4.0) и Open-Meteo")
+    assert "footbolno.ru" in s2 and "Open-Meteo" in s2
+
+    # 4) Recursive payload localizer masks provider & rewrites legacy logos
+    payload = {
+        "provider": "bzzoiro",
+        "matches": [{
+            "provider": "sstats",
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "home_logo": "https://sports.bzzoiro.com/img/team/18/?bg=transparent",
+            "reasoning": "Bzzoiro + SStats + ClubElo",
+        }],
+    }
+    clean = localize_api_payload(payload)
+    assert clean["provider"] == "open"
+    assert clean["matches"][0]["provider"] == "open"
+    assert clean["matches"][0]["home_logo"] == "/api/media/team/18?bg=1"
+    assert "bzzoiro" not in clean["matches"][0]["reasoning"].lower()
+    assert "sstats" not in clean["matches"][0]["reasoning"].lower()
+
+
 if __name__ == "__main__":
+    test_v40_free_portal_no_ai_and_sanitizer()
     test_v39_full_russian_localization()
     test_v38_analytics_and_product_features()
     test_v37_bzzoiro_reserves_complete()

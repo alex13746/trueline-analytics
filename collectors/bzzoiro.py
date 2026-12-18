@@ -50,17 +50,16 @@ def bzzoiro_img_url(
     transparent: bool = True,
     sor: bool = False,
 ) -> str | None:
-    """Строит прямой URL прокси картинок Bzzoiro (/img/{type}/{id}/) без авторизации."""
+    """Строит локальный URL прокси картинок (/api/media/{type}/{id}) без раскрытия внешних API."""
     if not entity_id or int(entity_id) <= 0:
         return None
-    base = settings.bzzoiro_base_url.rstrip("/")
     params: list[str] = []
     if sor and entity_type == "player":
-        params.append("sor=true")
+        params.append("sor=1")
     if transparent:
-        params.append("bg=transparent")
+        params.append("bg=1")
     qs = f"?{'&'.join(params)}" if params else ""
-    return f"{base}/img/{entity_type}/{int(entity_id)}/{qs}"
+    return f"/api/media/{entity_type}/{int(entity_id)}{qs}"
 
 
 def _cache_get(key: str):

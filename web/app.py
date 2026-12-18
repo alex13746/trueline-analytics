@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 import aiohttp
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,7 +57,6 @@ from collectors.ru_bridge import (
 )
 from collectors.sstats import SStatsClient, parse_sstats_game
 from config import settings
-from core.ai_scout import AIScout
 from core.auth import (
     COOKIE_NAME,
     create_invite,
@@ -89,7 +88,7 @@ from core.math_engine import (
     find_value_opportunities,
     remove_vig,
 )
-from core.pipeline import AnalyticsPipeline, build_extra_ai_context
+from core.pipeline import AnalyticsPipeline
 from core.truth_engine import build_accuracy_series, canonical_utc_iso, evaluate_portfolio_truth, verify_hash_chain
 from db.models import InviteCode, Match, OddsSnapshot, ShadowPrediction, User
 from db.session import get_db
@@ -139,7 +138,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.9.0")
+    app = FastAPI(title="TrueLine Analytics", version="4.0.0")
 
     @app.middleware("http")
     async def russian_localization_middleware(request: Request, call_next):
@@ -180,15 +179,21 @@ def create_app() -> FastAPI:
                 )
         return response
 
-    # ---------------- Pages & Auth ----------------
+    # ---------------- Pages, Media Proxy & Standalone /admin Auth ----------------
+    MEDIA_CACHE_DIR = Path("data/media_cache")
+    MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    ALLOWED_MEDIA_TYPES = {"team", "league", "player", "manager", "venue", "referee"}
+
     @app.get("/", response_class=HTMLResponse)
-    async def root_page(request: Request, db: AsyncSession = Depends(get_db)):
-        user = get_current_user_payload(request)
-        mode = await get_access_mode(db)
-        if not user:
-            tpl = (TEMPLATES_DIR / "closed_beta.html").read_text(encoding="utf-8")
-            return HTMLResponse(tpl.replace("{{ACCESS_MODE}}", mode))
+    async def root_page():
         return HTMLResponse((TEMPLATES_DIR / "dashboard.html").read_text(encoding="utf-8"))
+
+    @app.get("/admin", response_class=HTMLResponse)
+    async def admin_page(request: Request):
+        user = get_current_user_payload(request)
+        if not user or user.get("role") != "ADMIN":
+            return HTMLResponse((TEMPLATES_DIR / "admin_login.html").read_text(encoding="utf-8"))
+        return HTMLResponse((TEMPLATES_DIR / "admin.html").read_text(encoding="utf-8"))
 
     @app.post("/auth/login")
     async def login(
@@ -198,52 +203,10 @@ def create_app() -> FastAPI:
     ):
         res = await db.execute(select(User).where(User.email == email.strip().lower()))
         user = res.scalar_one_or_none()
-        if not user or not user.is_active or not verify_password(password, user.password_hash):
-            raise HTTPException(status_code=401, detail="Неверный email или пароль")
+        if not user or not user.is_active or user.role != "ADMIN" or not verify_password(password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Неверный логин или пароль администратора")
         token = create_session_token(user.id, user.email, user.role)
-        resp = RedirectResponse(url="/", status_code=303)
-        resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=60 * 60 * 24 * 7)
-        return resp
-
-    @app.post("/auth/register")
-    async def register(
-        email: str = Form(...),
-        password: str = Form(...),
-        invite_code: str = Form(""),
-        db: AsyncSession = Depends(get_db),
-    ):
-        clean_email = email.strip().lower()
-        if len(password) < 6:
-            raise HTTPException(status_code=400, detail="Пароль должен быть не короче 6 символов")
-
-        mode = await get_access_mode(db)
-        role = "FREE"
-        inv_obj: InviteCode | None = None
-
-        if mode == "CLOSED_BETA":
-            if not invite_code.strip():
-                raise HTTPException(status_code=403, detail="Идёт закрытое тестирование: требуется инвайт-код")
-            res = await db.execute(
-                select(InviteCode).where(InviteCode.code == invite_code.strip().upper(), InviteCode.is_active.is_(True))
-            )
-            inv_obj = res.scalar_one_or_none()
-            if not inv_obj or inv_obj.uses_count >= inv_obj.max_uses:
-                raise HTTPException(status_code=403, detail="Инвайт-код недействителен или исчерпан")
-            role = inv_obj.role_granted
-
-        exists = await db.execute(select(User).where(User.email == clean_email))
-        if exists.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Пользователь с таким email уже существует")
-
-        user = User(email=clean_email, password_hash=hash_password(password), role=role, is_active=True)
-        db.add(user)
-        if inv_obj:
-            inv_obj.uses_count += 1
-        await db.commit()
-        await db.refresh(user)
-
-        token = create_session_token(user.id, user.email, user.role)
-        resp = RedirectResponse(url="/", status_code=303)
+        resp = RedirectResponse(url="/admin", status_code=303)
         resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=60 * 60 * 24 * 7)
         return resp
 
@@ -253,25 +216,72 @@ def create_app() -> FastAPI:
         resp.delete_cookie(COOKIE_NAME)
         return resp
 
-    @app.get("/api/me")
-    async def api_me(user: dict = Depends(require_user), db: AsyncSession = Depends(get_db)):
-        scout = AIScout()
-        tokens_used = await scout.get_today_tokens_used(db)
+    @app.get("/api/admin/me")
+    async def api_admin_me(admin: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
         return {
-            "user": user,
-            "access_mode": await get_access_mode(db),
+            "user": {"email": admin["email"], "role": admin["role"]},
             "shadow_top_leagues_only": await get_shadow_top_leagues_only(db),
-            "active_provider": settings.active_provider(),
-            "llm_tokens_today": tokens_used,
-            "llm_tokens_limit": settings.llm_max_tokens_day,
         }
 
+    @app.get("/api/media/{entity_type}/{entity_id}")
+    async def api_media_proxy(
+        entity_type: str,
+        entity_id: int,
+        bg: int = Query(1),
+        sor: int = Query(0),
+    ):
+        """Локальный кэширующий прокси эмблем и портретов — не раскрывает внешние домены API."""
+        etype = entity_type.strip().lower()
+        if etype not in ALLOWED_MEDIA_TYPES or entity_id <= 0:
+            raise HTTPException(status_code=404, detail="Not found")
+
+        cache_file = MEDIA_CACHE_DIR / f"{etype}_{entity_id}_b{int(bool(bg))}_s{int(bool(sor))}.bin"
+        if cache_file.exists():
+            data = cache_file.read_bytes()
+            if len(data) > 64:
+                return Response(
+                    content=data,
+                    media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=604800"},
+                )
+
+        base = settings.bzzoiro_base_url.rstrip("/")
+        params: list[str] = []
+        if sor and etype == "player":
+            params.append("sor=true")
+        if bg:
+            params.append("bg=transparent")
+        qs = f"?{'&'.join(params)}" if params else ""
+        upstream_url = f"{base}/img/{etype}/{int(entity_id)}/{qs}"
+
+        try:
+            async with aiohttp.ClientSession() as http:
+                async with http.get(
+                    upstream_url,
+                    headers={"User-Agent": "TrueLineStats/4.0"},
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    if resp.status != 200:
+                        return Response(status_code=404)
+                    content = await resp.read()
+                    ctype = resp.headers.get("Content-Type", "image/png")
+                    if len(content) > 64:
+                        try:
+                            cache_file.write_bytes(content)
+                        except Exception:
+                            pass
+                    return Response(
+                        content=content,
+                        media_type=ctype,
+                        headers={"Cache-Control": "public, max-age=604800"},
+                    )
+        except Exception:
+            return Response(status_code=404)
 
     # ---------------- Live Match Center (Bzzoiro API v2) ----------------
     @app.get("/api/live")
     async def api_live_matches(
         only_top: bool = Query(False),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         now = datetime.now(timezone.utc)
@@ -387,7 +397,7 @@ def create_app() -> FastAPI:
 
     # ---------------- Stage 2: League Hub (Standings, Projections, Top Players, Best XI, Fixtures) ----------------
     @app.get("/api/leagues/list")
-    async def api_leagues_list(_: dict = Depends(require_user)):
+    async def api_leagues_list():
         if not settings.bzzoiro_api_key.strip():
             return {"provider": "sstats", "top_leagues": [], "all_leagues": []}
 
@@ -467,10 +477,9 @@ def create_app() -> FastAPI:
         stat: str,
         season_id: int | None = Query(None),
         limit: int = Query(20, ge=5, le=50),
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Данные временно недоступны")
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
             rows = await bzz.get_league_top(league_id, stat=stat, season_id=season_id, limit=limit)
@@ -498,7 +507,6 @@ def create_app() -> FastAPI:
     async def api_league_hub(
         league_id: int,
         top_stat: str = Query("scorers"),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         # Виртуальные отрицательные ID — российские турниры (Footbolno.ru CC BY 4.0 + SStats + Bzzoiro эмблемы/профили)
@@ -528,13 +536,13 @@ def create_app() -> FastAPI:
                 # Если footbolno.ru не отдал матчи по этому ID — пробуем SStats.net как резерв
                 fin_parsed = [m for m in fb_matches if m["status"] == "FINISHED"]
                 up_parsed = [m for m in fb_matches if m["status"] in ("SCHEDULED", "LIVE")]
-                source_tag = "footbolno.ru + Bzzoiro"
+                source_tag = "footbolno.ru (CC BY 4.0)"
 
                 if not fin_parsed and not up_parsed and ru_lid in (235, 236, 237):
                     fin_raw, up_raw = await ss.fetch_russian_league_bundle(ru_lid, days_back=240, days_ahead=150)
                     fin_parsed = [p for r in fin_raw if (p := parse_sstats_game(r))]
                     up_parsed = [p for r in up_raw if (p := parse_sstats_game(r))]
-                    source_tag = "SStats + Bzzoiro"
+                    source_tag = "открытые источники"
 
             # Строим таблицу по матчам + 2 000 симуляций сезона
             calc_standings, proj_norm, season_lbl = build_russian_standings_and_projections(
@@ -629,7 +637,7 @@ def create_app() -> FastAPI:
             }
 
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для раздела «Турниры и лиги» нужен BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Данные турниров временно недоступны")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -820,7 +828,7 @@ def create_app() -> FastAPI:
     # ---------------- Stage 2: Deep Match Center (Shotmap, Momentum, xG Timeline, Incidents, Commentary, H2H, BSD Rating) ----------------
     async def _build_bzzoiro_match_center(bzz_event_id: int, home_team_id: int = 0, away_team_id: int = 0, is_live: bool = False) -> dict:
         if not settings.bzzoiro_api_key.strip():
-            return {"available": {}, "has_any": False, "message": "Требуется BZZOIRO_API_KEY"}
+            return {"available": {}, "has_any": False, "message": "Данные временно недоступны"}
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -970,7 +978,6 @@ def create_app() -> FastAPI:
     @app.get("/api/matches/{match_id}/center")
     async def api_match_center_by_local_id(
         match_id: int,
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         res = await db.execute(select(Match).where(Match.id == match_id))
@@ -978,7 +985,7 @@ def create_app() -> FastAPI:
         if not m:
             raise HTTPException(status_code=404, detail="Матч не найден")
         if m.provider != "bzzoiro":
-            return {"has_any": False, "message": "Расширенный матч-центр (Shotmap, Momentum, BSD Rating) доступен для матчей Bzzoiro API v2."}
+            return {"has_any": False, "message": "Расширенный матч-центр для этого матча недоступен."}
         md = json.loads(m.model_json or "{}")
         bzz_id = int(md.get("bzz_event_id") or decode_bzzoiro_external_id(m.external_id))
         return await _build_bzzoiro_match_center(
@@ -988,32 +995,30 @@ def create_app() -> FastAPI:
             is_live=(m.status == "LIVE"),
         )
 
-    @app.get("/api/bzz/events/{bzz_event_id}/center")
+    @app.get("/api/events/{bzz_event_id}/center")
     async def api_match_center_by_bzz_id(
         bzz_event_id: int,
         home_team_id: int = Query(0),
         away_team_id: int = Query(0),
         is_live: bool = Query(False),
-        _: dict = Depends(require_user),
     ):
         return await _build_bzzoiro_match_center(
             bzz_event_id, home_team_id=home_team_id, away_team_id=away_team_id, is_live=is_live
         )
 
-    @app.get("/api/bzz/events/{bzz_event_id}/overview")
+    @app.get("/api/events/{bzz_event_id}/overview")
     async def api_bzz_event_overview(
         bzz_event_id: int,
-        user: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         """Открывает карточку любого матча Bzzoiro (из Live или из вкладки Лиги), даже если его нет в локальной БД."""
         ext_id = encode_bzzoiro_external_id(bzz_event_id)
         local_m = (await db.execute(select(Match).where(Match.external_id == ext_id))).scalar_one_or_none()
         if local_m:
-            return await api_match_detail(local_m.id, _=user, db=db)
+            return await api_match_detail(local_m.id, db=db)
 
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Данные временно недоступны")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -1030,11 +1035,11 @@ def create_app() -> FastAPI:
             )
             bc_list = bc_ru if bc_ru else (await bzz.get_event_broadcasts(bzz_event_id, country_code=None))[:8]
         if not det:
-            raise HTTPException(status_code=404, detail="Событие не найдено в Bzzoiro API")
+            raise HTTPException(status_code=404, detail="Событие не найдено")
 
         p = parse_bzzoiro_event(det, leagues_by_id=resolved.get("by_id") or {})
         if not p:
-            raise HTTPException(status_code=404, detail="Не удалось разобрать событие Bzzoiro")
+            raise HTTPException(status_code=404, detail="Не удалось загрузить данные события")
 
         odds_map = parse_bzzoiro_event_odds_payload(odds_raw)
         bzz_mk = ((pred_raw or {}).get("markets") or {}) if isinstance(pred_raw, dict) else {}
@@ -1176,10 +1181,9 @@ def create_app() -> FastAPI:
         t1: int = Query(..., ge=1),
         t2: int = Query(..., ge=1),
         neutral: bool = Query(True),
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для сравнения клубов требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Сравнение клубов временно недоступно")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -1231,10 +1235,9 @@ def create_app() -> FastAPI:
     async def api_compare_players(
         p1: int = Query(..., ge=1),
         p2: int = Query(..., ge=1),
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для сравнения игроков требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Сравнение игроков временно недоступно")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -1245,7 +1248,7 @@ def create_app() -> FastAPI:
                 bzz.get_player_stats(p2, limit=25),
             )
         if not bio1 or not bio2:
-            raise HTTPException(status_code=404, detail="Один из выбранных игроков не найден в Bzzoiro API")
+            raise HTTPException(status_code=404, detail="Один из выбранных игроков не найден")
 
         agg1 = aggregate_player_match_log(st1)
         agg2 = aggregate_player_match_log(st2)
@@ -1269,7 +1272,6 @@ def create_app() -> FastAPI:
     async def api_tv_schedule(
         country_code: str = Query("RU"),
         limit: int = Query(80, ge=10, le=150),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         if not settings.bzzoiro_api_key.strip():
@@ -1345,7 +1347,6 @@ def create_app() -> FastAPI:
     async def api_fixture_changes(
         since_hours: int = Query(48, ge=1, le=168),
         change_type: str = Query(""),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         if not settings.bzzoiro_api_key.strip():
@@ -1412,7 +1413,6 @@ def create_app() -> FastAPI:
     @app.get("/api/search")
     async def api_global_search(
         q: str = Query(..., min_length=2, max_length=80),
-        _: dict = Depends(require_user),
     ):
         query_str = q.strip()
         if len(query_str) < 2 or not settings.bzzoiro_api_key.strip():
@@ -1469,11 +1469,10 @@ def create_app() -> FastAPI:
     @app.get("/api/teams/{team_id}/profile")
     async def api_team_profile(
         team_id: int,
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для профиля клуба требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Профиль клуба временно недоступен")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -1505,7 +1504,7 @@ def create_app() -> FastAPI:
             venue_comps_raw = await bzz.get_venue_competitions(int(v_id_tmp)) if v_id_tmp else []
 
         if not det and not ratings_rows and not squad_raw:
-            raise HTTPException(status_code=404, detail="Профиль клуба не найден в Bzzoiro API")
+            raise HTTPException(status_code=404, detail="Профиль клуба не найден")
 
         det = det or {}
         rat = ratings_rows[0] if ratings_rows else None
@@ -1650,10 +1649,9 @@ def create_app() -> FastAPI:
     @app.get("/api/players/{player_id}/profile")
     async def api_player_profile(
         player_id: int,
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для профиля игрока требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Профиль игрока временно недоступен")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -1667,7 +1665,7 @@ def create_app() -> FastAPI:
                 bzz.get_player_social(player_id),
             )
         if not bio:
-            raise HTTPException(status_code=404, detail="Профиль игрока не найден в Bzzoiro API")
+            raise HTTPException(status_code=404, detail="Профиль игрока не найден")
 
         cur_team = bio.get("current_team") if isinstance(bio.get("current_team"), dict) else {}
         tid = bio.get("team_id") or cur_team.get("id")
@@ -1704,10 +1702,9 @@ def create_app() -> FastAPI:
     @app.get("/api/managers/{manager_id}/profile")
     async def api_manager_profile(
         manager_id: int,
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для профиля тренера требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Профиль тренера временно недоступен")
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
@@ -1718,7 +1715,7 @@ def create_app() -> FastAPI:
                 bzz.get_manager_social(manager_id),
             )
         if not det:
-            raise HTTPException(status_code=404, detail="Профиль тренера не найден в Bzzoiro API")
+            raise HTTPException(status_code=404, detail="Профиль тренера не найден")
 
         cur_t = det.get("current_team") if isinstance(det.get("current_team"), dict) else {}
         tid = det.get("current_team_id") or cur_t.get("id")
@@ -1764,10 +1761,9 @@ def create_app() -> FastAPI:
     @app.get("/api/referees/{referee_id}/profile")
     async def api_referee_profile(
         referee_id: int,
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
-            raise HTTPException(status_code=400, detail="Для профиля судьи требуется BZZOIRO_API_KEY")
+            raise HTTPException(status_code=400, detail="Профиль судьи временно недоступен")
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
             ref_raw, ref_matches_raw = await asyncio.gather(
@@ -1776,7 +1772,7 @@ def create_app() -> FastAPI:
             )
         prof = summarize_referee_profile(ref_raw)
         if not prof:
-            raise HTTPException(status_code=404, detail="Профиль судьи не найден в Bzzoiro API")
+            raise HTTPException(status_code=404, detail="Профиль судьи не найден")
         recent_matches = []
         for rm in (ref_matches_raw or [])[:15]:
             pe = parse_bzzoiro_event(rm)
@@ -1802,7 +1798,6 @@ def create_app() -> FastAPI:
         has_fee: bool = Query(False),
         min_fee: int = Query(0, ge=0),
         limit: int = Query(40, ge=10, le=80),
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
             return {"transfers": []}
@@ -1883,7 +1878,6 @@ def create_app() -> FastAPI:
     @app.get("/api/transfers/ledger")
     async def api_transfers_ledger(
         league_id: int = Query(...),
-        _: dict = Depends(require_user),
     ):
         if not settings.bzzoiro_api_key.strip():
             return {"clubs": []}
@@ -1928,7 +1922,6 @@ def create_app() -> FastAPI:
         preset: str = Query("all"),  # all | value | high_btts | high_over25 | home_edge | ppg_edge | streaks
         min_ev: float = Query(0.0),
         league: str = Query(""),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         now = datetime.now(timezone.utc)
@@ -2136,7 +2129,6 @@ def create_app() -> FastAPI:
     @app.get("/api/matches/{match_id}")
     async def api_match_detail(
         match_id: int,
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         res = await db.execute(select(Match).where(Match.id == match_id))
@@ -2512,62 +2504,13 @@ def create_app() -> FastAPI:
             },
         }
 
-    @app.post("/api/matches/{match_id}/ai-review")
-    async def api_match_ai_review(
-        match_id: int,
-        _: dict = Depends(require_user),
-        db: AsyncSession = Depends(get_db),
-    ):
-        res = await db.execute(select(Match).where(Match.id == match_id))
-        m = res.scalar_one_or_none()
-        if not m:
-            raise HTTPException(status_code=404, detail="Матч не найден")
-
-        model_data = json.loads(m.model_json or "{}")
-        odds_map = model_data.get("odds") or {}
-        lam_h = model_data.get("lambda_home") or 1.4
-        lam_a = model_data.get("lambda_away") or 1.1
-        probs = compute_match_probabilities(lam_h, lam_a)
-        c95_prob_ai = extract_corners_prob_over_95(model_data.get('bzz_benchmark'))
-        opps = find_value_opportunities(probs, odds_map, min_ev_pct=-10.0, bzz_corners_prob_over_95=c95_prob_ai) if odds_map else []
-
-        if opps:
-            best = opps[0]
-            mk, sel, m_prob, bk_odds, ev = best.market, best.selection, best.model_prob, best.bookie_odds, best.ev_pct
-        else:
-            mk, sel, m_prob, bk_odds, ev = "1X2", "HOME", probs.p_home, round(1.0 / max(probs.p_home, 0.05), 2), 0.0
-
-        injuries = json.loads(m.injuries_json or "[]")
-        match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=5)
-        news_lines = [f"[{n['category']}|{n['source']}] {n['title']}" for n in match_news]
-        scout = AIScout()
-        review = await scout.review_signal(
-            match_label=f"{m.home_team} — {m.away_team}",
-            league=m.league_name,
-            market=mk,
-            selection=sel,
-            model_prob=m_prob,
-            odds=bk_odds,
-            ev_pct=ev,
-            steam_drop_pct=0.0,
-            injuries=injuries,
-            recent_news=news_lines,
-            extra_context=build_extra_ai_context(model_data),
-            db=db,
-            purpose="manual_review",
-            force_allow=True,
-        )
-        await db.commit()
-        return {"market": f"{mk}:{sel}", "odds": bk_odds, "ev_pct": ev, "review": review}
-
     @app.get("/api/screener/export.csv")
     async def export_matchlist_csv(
         hours: int = Query(48, ge=1, le=168),
         league_group: str = Query("top"),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
-        data = await api_screener(hours=hours, league_group=league_group, split_mode="home_away", preset="all", min_ev=0.0, league="", _=_, db=db)
+        data = await api_screener(hours=hours, league_group=league_group, split_mode="home_away", preset="all", min_ev=0.0, league="", db=db)
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
         writer.writerow([
@@ -2605,10 +2548,10 @@ def create_app() -> FastAPI:
 
     # ---------------- Steam / Dropping Odds Radar ----------------
     @app.get("/api/radar/steam")
-    async def api_steam_radar(_: dict = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    async def api_steam_radar(db: AsyncSession = Depends(get_db)):
         res = await db.execute(
             select(ShadowPrediction)
-            .where(ShadowPrediction.status == "PENDING")
+            .where(ShadowPrediction.status == "PENDING", ShadowPrediction.portfolio.in_(["SHADOW_A", "SHADOW_B"]))
             .order_by(desc(ShadowPrediction.ev_pct))
             .limit(80)
         )
@@ -2647,7 +2590,6 @@ def create_app() -> FastAPI:
         result_filter: str = Query("ALL"),   # ALL | WON | LOST
         league: str = Query(""),
         limit: int = Query(100, ge=10, le=300),
-        _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
         q = (
@@ -2656,8 +2598,10 @@ def create_app() -> FastAPI:
             .where(ShadowPrediction.status.in_(["WON", "LOST"]))
         )
         pf = (portfolio or "SHADOW_A").strip().upper()
-        if pf in ("SHADOW_A", "SHADOW_B", "SHADOW_C"):
+        if pf in ("SHADOW_A", "SHADOW_B"):
             q = q.where(ShadowPrediction.portfolio == pf)
+        else:
+            q = q.where(ShadowPrediction.portfolio.in_(["SHADOW_A", "SHADOW_B"]))
 
         rf = (result_filter or "ALL").strip().upper()
         if rf in ("WON", "LOST"):
@@ -2747,8 +2691,10 @@ def create_app() -> FastAPI:
             select(ShadowPrediction)
             .where(ShadowPrediction.status.in_(["WON", "LOST"]))
         )
-        if pf in ("SHADOW_A", "SHADOW_B", "SHADOW_C"):
+        if pf in ("SHADOW_A", "SHADOW_B"):
             q_chart = q_chart.where(ShadowPrediction.portfolio == pf)
+        else:
+            q_chart = q_chart.where(ShadowPrediction.portfolio.in_(["SHADOW_A", "SHADOW_B"]))
         if league.strip():
             lg_terms = expand_league_search_terms(league.strip())
             q_chart = q_chart.where(or_(*[ShadowPrediction.league_name.ilike(f"%{t}%") for t in lg_terms]))
@@ -2781,7 +2727,7 @@ def create_app() -> FastAPI:
 
     # ---------------- Proof-of-Truth Lab (Live Audit + Real SStats Walk-Forward) ----------------
     @app.get("/api/truth/audit")
-    async def api_truth_audit(_: dict = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    async def api_truth_audit(db: AsyncSession = Depends(get_db)):
         res = await db.execute(select(ShadowPrediction).order_by(ShadowPrediction.id.asc()))
         all_preds = res.scalars().all()
 
@@ -2813,11 +2759,11 @@ def create_app() -> FastAPI:
 
         chain_check = verify_hash_chain(serialized)
         portfolios = {}
-        for pname in ("SHADOW_A", "SHADOW_B", "SHADOW_C"):
+        for pname in ("SHADOW_A", "SHADOW_B"):
             subset = [r for r in serialized if r["portfolio"] == pname]
             portfolios[pname] = asdict(evaluate_portfolio_truth(pname, subset))
 
-        recent_ledger = list(reversed(serialized[-40:]))
+        recent_ledger = list(reversed([r for r in serialized if r["portfolio"] in ("SHADOW_A", "SHADOW_B")][-40:]))
         return {
             "chain_integrity": chain_check,
             "portfolios": portfolios,
@@ -2827,14 +2773,13 @@ def create_app() -> FastAPI:
     @app.post("/api/truth/backtest/demo")
     async def api_run_demo_backtest(
         min_ev: float = Query(4.0, ge=0.0, le=25.0),
-        _: dict = Depends(require_user),
     ):
         season = generate_synthetic_season(num_teams=18, seed=42)
         return run_walk_forward_backtest(
             season, min_matches_per_team=5, min_ev_pct=min_ev, source_label="SYNTHETIC_DEMO"
         )
 
-    @app.post("/api/truth/backtest/sstats")
+    @app.post("/api/truth/backtest/history")
     async def api_run_sstats_backtest(
         year: int = Query(2024, ge=2020, le=2026),
         league_scope: str = Query("TOP5"),  # TOP5 | TOP10 | ALL | numeric league_id
@@ -2843,7 +2788,6 @@ def create_app() -> FastAPI:
         max_odds: float = Query(5.5, ge=1.5, le=15.0),
         min_matches: int = Query(5, ge=2, le=15),
         max_records: int = Query(2000, ge=100, le=3000),
-        _: dict = Depends(require_user),
     ):
         scope = (league_scope or "TOP5").strip().upper()
         league_ids: list[int] | None = None
@@ -2871,10 +2815,10 @@ def create_app() -> FastAPI:
         if not hist_matches:
             raise HTTPException(
                 status_code=404,
-                detail=f"SStats.net не вернул завершённых матчей с кэфами за {year} (scope={scope})",
+                detail=f"Не найдено завершённых матчей с кэфами за {year}",
             )
 
-        label = f"SSTATS_{year}_{scope}"
+        label = f"HIST_{year}_{scope}"
         return run_walk_forward_backtest(
             hist_matches,
             min_matches_per_team=min_matches,
@@ -2885,7 +2829,7 @@ def create_app() -> FastAPI:
         )
 
 
-    @app.post("/api/truth/backtest/football-data")
+    @app.post("/api/truth/backtest/closing-line")
     async def api_run_football_data_backtest(
         season: str = Query("2425"),   # 2526 | 2425 | 2324 | 2223
         scope: str = Query("TOP5"),    # TOP5 | TOP4_NOBL | E0 | SP1 | I1 | D1 | F1 | N1 | P1 | E1
@@ -2893,7 +2837,6 @@ def create_app() -> FastAPI:
         max_ev: float = Query(15.0, ge=5.0, le=50.0),
         max_odds: float = Query(5.5, ge=1.5, le=15.0),
         min_matches: int = Query(5, ge=2, le=15),
-        _: dict = Depends(require_user),
     ):
         clean_season = season.strip()
         if not (len(clean_season) == 4 and clean_season.isdigit()):
@@ -2906,10 +2849,10 @@ def create_app() -> FastAPI:
         if not hist_matches:
             raise HTTPException(
                 status_code=404,
-                detail=f"Football-Data.co.uk не вернул матчей за сезон {clean_season} (scope={scope})",
+                detail=f"Не найдено архивных матчей за сезон {clean_season}",
             )
 
-        label = f"PINNACLE_CLV_{clean_season}_{scope}"
+        label = f"CLOSING_CLV_{clean_season}_{scope}"
         return run_walk_forward_backtest(
             hist_matches,
             min_matches_per_team=min_matches,
@@ -3059,18 +3002,6 @@ def create_app() -> FastAPI:
                     "details": f"Анонимный режим (без SSTATS_API_KEY), лиг: {len(leagues)}" if leagues else "Нет ответа от api.sstats.net",
                 })
 
-        scout = AIScout()
-        tokens_today = await scout.get_today_tokens_used(db)
-        checks.append({
-            "service": "AI Scout (Shadow C)",
-            "status": "OK" if (settings.ai_scout_enabled and settings.llm_api_key) else "SKIP",
-            "latency_ms": 0,
-            "details": (
-                f"Модель: {settings.llm_smart_model} | токены сегодня: {tokens_today}/{settings.llm_max_tokens_day}"
-                if settings.ai_scout_enabled
-                else f"Отключён (0 токенов — работают Shadow A/B; лимит {settings.llm_max_tokens_day}/день)"
-            ),
-        })
         t0 = time.perf_counter()
         async with aiohttp.ClientSession() as http:
             nc = SportsNewsCollector(http)

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Панель управления — TrueLine Stats v4.0</title>
+  <style>
+    :root { --bg:#f2f4f7; --nav:#1b2432; --card:#ffffff; --card-soft:#f8fafc; --border:#e2e8f0; --border-strong:#cbd5e1; --text:#0f172a; --muted:#64748b; --green:#16a34a; --green-h:#15803d; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { background:var(--nav); color:#fff; padding:12px 22px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:3px solid var(--green); }
+    .brand { font-weight:800; font-size:18px; display:flex; align-items:center; gap:8px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:#22c55e; display:inline-block; }
+    .pill { padding:4px 10px; border-radius:999px; font-size:11.5px; font-weight:700; background:rgba(255,255,255,.12); color:#e2e8f0; }
+    .btn { padding:8px 14px; border-radius:7px; border:1px solid var(--border-strong); background:#fff; color:var(--text); font-weight:700; cursor:pointer; font-size:13px; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }
+    .btn:hover { background:#f8fafc; }
+    .btn-primary { background:var(--green); color:#fff; border-color:var(--green); }
+    .btn-primary:hover { background:var(--green-h); }
+    .btn-dark { background:transparent; color:#e2e8f0; border-color:rgba(255,255,255,.25); }
+    .btn-dark:hover { background:rgba(255,255,255,.1); }
+    .btn:disabled { opacity:.6; cursor:not-allowed; }
+    main { max-width:1180px; margin:0 auto; padding:20px; }
+    .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+    @media (max-width:860px){ .grid-2 { grid-template-columns:1fr; } }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:18px; box-shadow:0 1px 4px rgba(15,23,42,.04); }
+    .card-hdr { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; }
+    .card-title { font-weight:800; font-size:16px; }
+    .badge { display:inline-flex; align-items:center; padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:700; background:#f1f5f9; color:#334155; border:1px solid var(--border); }
+    .badge.ok { background:#dcfce7; color:#166534; border-color:#bbf7d0; }
+    .badge.warn { background:#fef3c7; color:#92400e; border-color:#fde68a; }
+    .badge.err { background:#fee2e2; color:#991b1b; border-color:#fecaca; }
+    .badge.info { background:#e0f2fe; color:#075985; border-color:#bae6fd; }
+    .row { display:flex; justify-content:space-between; align-items:center; padding:9px 0; border-bottom:1px solid var(--border); gap:10px; }
+    .box { padding:12px; background:var(--card-soft); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot"></span>
+      <span>TrueLine <span style="color:#86efac;">Stats</span></span>
+      <span class="pill">Панель администратора</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span id="adm-user" class="pill">...</span>
+      <a class="btn btn-dark" href="/">← Открыть портал</a>
+      <form method="post" action="/auth/logout" style="margin:0;">
+        <button class="btn btn-dark" type="submit">Выход</button>
+      </form>
+    </div>
+  </header>
+
+  <main>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-hdr"><div class="card-title">Управление синхронизацией и фильтрами</div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <button class="btn btn-primary" onclick="syncNow(this)">Синхронизировать данные сейчас</button>
+          <button class="btn" style="border-color:#ca8a04;color:#854d0e;" onclick="checkLineupsNow(this)">📋 Проверить официальные составы</button>
+        </div>
+
+        <div class="box">
+          <div style="font-size:13px;margin-bottom:10px;">
+            <b>Фильтр прогнозов (Стратегии A / B):</b>
+            <span id="adm-shadow-filter" class="badge info">...</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" onclick="setShadowFilter(true)">Только Топ-лиги</button>
+            <button class="btn" onclick="setShadowFilter(false)">Все взрослые лиги</button>
+          </div>
+        </div>
+
+        <div id="adm-log" class="box" style="font-size:12.5px;color:var(--muted);">
+          Портал работает в бесплатном открытом режиме без нейросети. Все расчёты — чистая математика.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">Служебная диагностика сервисов</div>
+          <button class="btn" onclick="runHealth()">Проверить все сервисы</button>
+        </div>
+        <div id="health-list" style="font-size:13px;color:var(--muted);">Загрузка диагностики...</div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    async function api(url, opts={}){
+      const r = await fetch(url, opts);
+      if(r.status === 401 || r.status === 403){ location.reload(); return null; }
+      const data = await r.json();
+      if(!r.ok){ alert(data.detail || 'Ошибка запроса'); return null; }
+      return data;
+    }
+
+    function fmtHealth(st){
+      if(st === 'OK') return 'ОК';
+      if(st === 'WARN') return 'ВНИМ.';
+      if(st === 'FAIL') return 'ОШИБКА';
+      if(st === 'SKIP') return 'ОТКЛ.';
+      return st;
+    }
+
+    async function initAdmin(){
+      const me = await api('/api/admin/me');
+      if(!me) return;
+      document.getElementById('adm-user').textContent = `${me.user.email} (${me.user.role})`;
+      document.getElementById('adm-shadow-filter').textContent = me.shadow_top_leagues_only ? 'ТОЛЬКО ТОП-ЛИГИ' : 'ВСЕ ВЗРОСЛЫЕ ЛИГИ';
+      runHealth();
+    }
+
+    async function setShadowFilter(topOnly){
+      const res = await api('/api/admin/shadow-filter', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({top_leagues_only: topOnly})
+      });
+      if(res){
+        document.getElementById('adm-shadow-filter').textContent = res.shadow_top_leagues_only ? 'ТОЛЬКО ТОП-ЛИГИ' : 'ВСЕ ВЗРОСЛЫЕ ЛИГИ';
+      }
+    }
+
+    async function syncNow(btn){
+      btn.disabled = true; btn.textContent = 'Синхронизация...';
+      try {
+        const res = await api('/api/admin/sync-now', {method:'POST'});
+        if(res){
+          const mm = res.matches || {};
+          const oo = res.odds || {};
+          const msg = `Синхронизация завершена! Матчей: ${mm.synced_matches ?? 0} | РФ матчей: ${mm.ru_synced_matches ?? 0} | Погода (мир): ${mm.world_weather_loaded ?? 0} | Рейтингов клубов: ${mm.ratings_loaded ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`;
+          document.getElementById('adm-log').textContent = msg;
+          alert(msg);
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = 'Синхронизировать данные сейчас';
+      }
+    }
+
+    async function checkLineupsNow(btn){
+      btn.disabled = true; btn.textContent = 'Проверка составов...';
+      try {
+        const res = await api('/api/admin/check-lineups-now', {method:'POST'});
+        if(res){
+          const msg = `Проверка составов завершена! Пересчитано матчей: ${res.confirmed_lineup_recalcs ?? 0}`;
+          document.getElementById('adm-log').textContent = msg;
+          alert(msg);
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = '📋 Проверить официальные составы';
+      }
+    }
+
+    async function runHealth(){
+      const list = document.getElementById('health-list');
+      list.innerHTML = 'Проверка сервисов...';
+      const res = await api('/api/admin/health-check');
+      if(!res) return;
+      list.innerHTML = (res.checks || []).map(c=>`
+        <div class="row">
+          <div><b>${c.service}</b><div style="font-size:12px;color:var(--muted);margin-top:2px;">${c.details}</div></div>
+          <span class="badge ${c.status==='OK'?'ok':(c.status==='FAIL'?'err':'warn')}">${fmtHealth(c.status)} (${c.latency_ms} мс)</span>
+        </div>`).join('');
+    }
+
+    initAdmin();
+  </script>
+</body>
+</html>

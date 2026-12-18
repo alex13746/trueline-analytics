@@ -36,7 +36,6 @@ from collectors.ru_bridge import (
 from collectors.sports_news import find_match_news, sync_sports_news_to_db
 from collectors.sstats import SStatsClient, parse_sstats_game
 from config import settings
-from core.ai_scout import AIScout
 from core.auth import get_shadow_top_leagues_only
 from core.form_engine import build_team_split_maps
 from core.math_engine import (
@@ -129,7 +128,6 @@ class AnalyticsPipeline:
         self.meteo = OpenMeteoClient(session)
         self.clubelo = ClubEloClient(session)
         self.sharp = SharpOddsClient(session, settings.the_odds_api_key, settings.oddspapi_api_key)
-        self.scout = AIScout()
         self.notary = TelegramNotary()
 
     async def sync_sports_news(self, db: AsyncSession) -> dict:
@@ -975,12 +973,12 @@ class AnalyticsPipeline:
             pm_note = ""
             if pm_align:
                 pm_note = (
-                    f" | Polymarket {pm_align['pm_prob_pct']}% ({'✓ согласен' if pm_align['agrees'] else 'нейтр.'})"
+                    f" | Рынок предсказаний {pm_align['pm_prob_pct']}% ({'✓ согласен' if pm_align['agrees'] else 'нейтр.'})"
                 )
             sh_align = evaluate_sharp_vs_soft(best.market, best.selection, best.bookie_odds, model_data.get("sharp_pinnacle"))
             if sh_align:
                 sh_lbl = '✓ Sharp' if sh_align['sharp_agrees'] else f"{sh_align['sharp_edge_pct']:+.1f}%"
-                pm_note += f" | Pinnacle {sh_align['pinnacle_odds']} ({sh_lbl})"
+                pm_note += f" | Эталонная линия {sh_align['pinnacle_odds']} ({sh_lbl})"
 
             # 1) SHADOW_A: Математика v3 (0 токенов)
             created_a = await self._record_shadow_prediction(
@@ -990,7 +988,7 @@ class AnalyticsPipeline:
                 opp=best,
                 steam_drop=steam_drop,
                 ai_verdict="N/A",
-                reasoning=f"Модель v3 (Bzzoiro ratings/травмы/погода): честный {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%){pm_note}",
+                reasoning=f"Математическая модель (рейтинги/травмы/погода): честный {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%){pm_note}",
                 verified_league_ids_override=verified_bzz_ids,
             )
             if created_a:
@@ -1005,49 +1003,11 @@ class AnalyticsPipeline:
                     opp=best,
                     steam_drop=steam_drop,
                     ai_verdict="N/A",
-                    reasoning=f"Математика v3 + линия ({steam_drop:+.1f}%): EV +{best.ev_pct}%{pm_note}",
+                    reasoning=f"Математика + движение линии ({steam_drop:+.1f}%): EV +{best.ev_pct}%{pm_note}",
                     verified_league_ids_override=verified_bzz_ids,
                 )
                 if created_b:
                     predictions_created += 1
-
-            # 3) SHADOW_C: Математика v3 + Линия + AI Scout (составы + мотивация + погода + Polymarket + RSS)
-            if self.scout.enabled and steam_drop >= -2.5:
-                exists_c = await self._prediction_exists(db, m.id, "SHADOW_C", best.market, best.selection)
-                if not exists_c:
-                    injuries = json.loads(m.injuries_json or "[]")
-                    match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=5)
-                    news_lines = [f"[{n['category']}|{n['source']}] {n['title']}" for n in match_news]
-                    extra_ctx = build_extra_ai_context(model_data)
-
-                    ai_res = await self.scout.review_signal(
-                        match_label=f"{m.home_team} — {m.away_team}",
-                        league=m.league_name,
-                        market=best.market,
-                        selection=best.selection,
-                        model_prob=best.model_prob,
-                        odds=best.bookie_odds,
-                        ev_pct=best.ev_pct,
-                        steam_drop_pct=steam_drop,
-                        injuries=injuries,
-                        recent_news=news_lines,
-                        extra_context=extra_ctx,
-                        db=db,
-                        purpose="shadow_c",
-                    )
-                    if ai_res["verdict"] == "BET":
-                        created_c = await self._record_shadow_prediction(
-                            db=db,
-                            match=m,
-                            portfolio="SHADOW_C",
-                            opp=best,
-                            steam_drop=steam_drop,
-                            ai_verdict="BET",
-                            reasoning=f"AI-Scout v3: {ai_res['reasoning']}",
-                            verified_league_ids_override=verified_bzz_ids,
-                        )
-                        if created_c:
-                            predictions_created += 1
 
         await db.commit()
         lu_alerts = await self.check_confirmed_lineups_and_recalc(db)
@@ -1577,7 +1537,7 @@ class AnalyticsPipeline:
 
             created_a = await self._record_shadow_prediction(
                 db=db, match=m, portfolio="SHADOW_A", opp=best, steam_drop=steam_drop, ai_verdict="N/A",
-                reasoning=f"Пуассон/xG/Glicko-2: честный кэф {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%)",
+                reasoning=f"Математическая модель (Пуассон/xG/рейтинг): честный кэф {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%)",
             )
             if created_a:
                 predictions_created += 1
@@ -1589,36 +1549,6 @@ class AnalyticsPipeline:
                 )
                 if created_b:
                     predictions_created += 1
-
-            if self.scout.enabled and steam_drop >= -2.5:
-                exists_c = await self._prediction_exists(db, m.id, "SHADOW_C", best.market, best.selection)
-                if not exists_c:
-                    injuries = await self.sstats.get_game_injuries(m.external_id)
-                    if injuries:
-                        m.injuries_json = json.dumps(injuries[:15], ensure_ascii=False)
-                    match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=5)
-                    news_lines = [f"[{n['category']}|{n['source']}] {n['title']}" for n in match_news]
-                    ai_res = await self.scout.review_signal(
-                        match_label=f"{m.home_team} — {m.away_team}",
-                        league=m.league_name,
-                        market=best.market,
-                        selection=best.selection,
-                        model_prob=best.model_prob,
-                        odds=best.bookie_odds,
-                        ev_pct=best.ev_pct,
-                        steam_drop_pct=steam_drop,
-                        injuries=injuries,
-                        recent_news=news_lines,
-                        db=db,
-                        purpose="shadow_c",
-                    )
-                    if ai_res["verdict"] == "BET":
-                        created_c = await self._record_shadow_prediction(
-                            db=db, match=m, portfolio="SHADOW_C", opp=best, steam_drop=steam_drop,
-                            ai_verdict="BET", reasoning=f"AI-Scout: {ai_res['reasoning']}",
-                        )
-                        if created_c:
-                            predictions_created += 1
 
         await db.commit()
         return {"provider": "sstats", "snapshots_saved": snapshots_saved, "predictions_created": predictions_created}

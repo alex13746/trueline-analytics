@@ -377,7 +377,7 @@ def estimate_expected_goals_v3(
         g_h = (0.60 * float(b_h) + 0.40 * float(home_clubelo)) if (b_h is not None and home_clubelo is not None) else (b_h if b_h is not None else home_clubelo)
         g_a = (0.60 * float(b_a) + 0.40 * float(away_clubelo)) if (b_a is not None and away_clubelo is not None) else (b_a if b_a is not None else away_clubelo)
         if b_h is not None and home_clubelo is not None and b_a is not None and away_clubelo is not None:
-            factors.append(f"Ансамбль Elo (Bzz+ClubElo): {round(g_h)} vs {round(g_a)}")
+            factors.append(f"Ансамбль рейтингов Elo: {round(g_h)} vs {round(g_a)}")
         if g_h is not None and g_a is not None:
             home_elo_bonus = 0.0 if neutral_ground else 65.0
             diff = max(-450.0, min(450.0, (float(g_h) + home_elo_bonus) - float(g_a)))
