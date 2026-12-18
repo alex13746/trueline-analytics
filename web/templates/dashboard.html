@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Stats v3.1 — Футбольная аналитика</title>
+  <title>TrueLine Stats v3.2 — Футбольная аналитика</title>
   <style>
     :root {
       --bg:#f2f4f7;
@@ -430,6 +430,63 @@
       background:#f1f5f9; color:#334155; margin:1px 3px 1px 0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
     }
 
+
+    /* v3.2 Stage 3: Global Search, Entity Profiles (Team/Player/Manager), Transfers */
+    .search-wrap { position:relative; flex:1; max-width:340px; min-width:190px; }
+    .search-input {
+      width:100%; padding:7px 12px; border-radius:8px;
+      border:1px solid rgba(255,255,255,.22); background:rgba(255,255,255,.1);
+      color:#fff; font-size:13px;
+    }
+    .search-input::placeholder { color:#94a3b8; }
+    .search-input:focus { background:#fff; color:#0f172a; border-color:var(--green); outline:none; }
+    .search-drop {
+      position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:200;
+      background:#fff; color:#0f172a; border:1px solid var(--border-strong);
+      border-radius:10px; box-shadow:0 16px 36px rgba(15,23,42,.28);
+      max-height:420px; overflow-y:auto; padding:6px 0;
+    }
+    .search-sec { font-size:10.5px; font-weight:800; color:var(--muted); text-transform:uppercase; padding:6px 12px 3px; letter-spacing:0.04em; }
+    .search-row {
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      padding:7px 12px; cursor:pointer; font-size:13px;
+    }
+    .search-row:hover { background:#f0fdf4; }
+    .entity-link {
+      cursor:pointer; color:inherit; text-decoration:none;
+      border-bottom:1px dashed transparent; transition:color .12s, border-color .12s;
+    }
+    .entity-link:hover { color:var(--green-hover); border-bottom-color:var(--green); }
+    .entity-backdrop {
+      position:fixed; inset:0; background:rgba(15,23,42,.72); z-index:130;
+      display:flex; align-items:center; justify-content:center; padding:14px;
+    }
+    .entity-modal {
+      background:#f8fafc; border:1px solid var(--border); border-radius:14px;
+      max-width:960px; width:100%; max-height:92vh; overflow-y:auto; padding:18px;
+      box-shadow:0 24px 56px rgba(15,23,42,.38);
+    }
+    .profile-hero {
+      background:#fff; border:1px solid var(--border); border-radius:12px;
+      padding:16px; margin-bottom:14px; display:flex; justify-content:space-between;
+      align-items:flex-start; gap:14px; flex-wrap:wrap;
+    }
+    .profile-photo {
+      width:68px; height:68px; border-radius:12px; object-fit:contain;
+      background:#f1f5f9; border:1px solid var(--border); padding:4px; flex-shrink:0;
+    }
+    .venue-banner {
+      width:100%; max-height:140px; object-fit:cover; border-radius:8px;
+      border:1px solid var(--border); margin-top:8px;
+    }
+    .fee-pill {
+      display:inline-block; padding:2px 8px; border-radius:6px; font-weight:800;
+      font-size:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+      background:#dcfce7; color:#166534;
+    }
+    .fee-pill.free { background:#f1f5f9; color:#475569; }
+    .fee-pill.loan { background:#e0f2fe; color:#075985; }
+
     /* Modal Deep Dive */
     .modal-backdrop { position:fixed; inset:0; background:rgba(15,23,42,.65); z-index:100; display:flex; align-items:center; justify-content:center; padding:14px; }
     .modal { background:#f8fafc; border:1px solid var(--border); border-radius:14px; max-width:980px; width:100%; max-height:92vh; overflow-y:auto; padding:18px; box-shadow:0 20px 50px rgba(15,23,42,.3); }
@@ -444,9 +501,13 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
-      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.1</span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.2</span>
       <span id="hdr-mode" class="hdr-pill green">...</span>
       <span id="hdr-provider" class="hdr-pill">API: ...</span>
+    </div>
+    <div class="search-wrap">
+      <input id="global-search-input" class="search-input" type="search" placeholder="Поиск: клуб, игрок или тренер..." oninput="onGlobalSearchInput(this.value)" onfocus="if(this.value.trim().length>=2) document.getElementById('global-search-drop').classList.remove('hidden')" />
+      <div id="global-search-drop" class="search-drop hidden"></div>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
       <span id="hdr-tokens" class="hdr-pill" title="Расход токенов ИИ за сегодня">ИИ: 0</span>
@@ -459,6 +520,7 @@
     <button id="tab-screener" class="tab active" onclick="switchTab('screener')">Матчи и статистика</button>
     <button id="tab-live" class="tab" onclick="switchTab('live')"><span class="live-dot" style="width:7px;height:7px;margin-right:5px;"></span>Live <span id="nav-live-cnt" class="tab-badge">0</span></button>
     <button id="tab-leagues" class="tab" onclick="switchTab('leagues')">Турниры и лиги</button>
+    <button id="tab-transfers" class="tab" onclick="switchTab('transfers')">Трансферы</button>
     <button id="tab-steam" class="tab" onclick="switchTab('steam')">Готовые прогнозы</button>
     <button id="tab-played" class="tab" onclick="switchTab('played')">Сыгранные матчи</button>
     <button id="tab-truth" class="tab" onclick="switchTab('truth')">Truth Audit</button>
@@ -635,6 +697,41 @@
 
       <div id="lg-hub-body">
         <div class="card" style="text-align:center;color:var(--muted);padding:32px;">Выберите лигу выше, чтобы загрузить таблицу, прогнозы сезона и бомбардиров.</div>
+      </div>
+    </section>
+
+
+    <!-- TAB 1.9: TRANSFERS HUB (Latest Feed + League Transfer Ledger) -->
+    <section id="view-transfers" class="hidden">
+      <div class="card">
+        <div class="card-hdr">
+          <div>
+            <div class="card-title">Трансферный центр — сделки и финансовый баланс клубов <button type="button" class="tip-btn" data-tip="transfers_hub">?</button></div>
+            <div class="card-sub">Актуальные состоявшиеся переходы (без будущих дат возврата из аренд) и трансферный баланс по лигам</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="tr-sub-feed" class="btn btn-primary" onclick="switchTransfersMode('feed')">Лента трансферов</button>
+            <button id="tr-sub-ledger" class="btn" onclick="switchTransfersMode('ledger')">Баланс клубов лиги</button>
+          </div>
+        </div>
+        <div class="filters">
+          <label class="f">Лига
+            <select id="tr-league" onchange="loadTransfersTab()">
+              <option value="">Все лиги мира</option>
+            </select>
+          </label>
+          <label class="f" id="tr-fee-wrap">Только с суммой
+            <select id="tr-has-fee" onchange="loadTransfersTab()">
+              <option value="false" selected>Все переходы</option>
+              <option value="true">Только платные трансферы</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" onclick="loadTransfersTab()">Показать</button>
+        </div>
+      </div>
+
+      <div id="tr-body">
+        <div class="card" style="text-align:center;color:var(--muted);padding:26px;">Загрузка трансферов...</div>
       </div>
     </section>
 
@@ -899,6 +996,14 @@
     </div>
   </div>
 
+
+  <!-- ENTITY PROFILE MODAL (Team / Player / Manager) -->
+  <div id="entity-modal" class="entity-backdrop hidden" onclick="if(event.target===this) closeEntityModal()">
+    <div class="entity-modal">
+      <div id="em-content">Загрузка профиля...</div>
+    </div>
+  </div>
+
   <!-- FLOATING TOOLTIP POPOVER -->
   <div id="tip-popover" class="hidden">
     <button type="button" class="tip-close" onclick="hideTip()">&times;</button>
@@ -1015,6 +1120,18 @@
         t: 'Проверка на прошлых сезонах',
         b: 'Модель идёт по календарю прошлого сезона строго по порядку и не знает будущих результатов. Честный способ проверить формулу на истории.'
       },
+      transfers_hub: {
+        t: 'Трансферный центр и баланс',
+        b: 'Показывает последние подтверждённые трансферы (до сегодняшнего дня) и финансовый баланс клубов лиги: потрачено, заработано, чистый баланс, процент обновления состава и зависимость от аренд.'
+      },
+      coach_effect: {
+        t: 'Эффект назначения тренера',
+        b: 'Сравнивает средние очки клуба за 10 матчей ДО прихода этого тренера и за 10 матчей ПОСЛЕ его назначения. Показывает реальный вклад тренера в результаты.'
+      },
+      vs_strength: {
+        t: 'Форма против сильных / слабых',
+        b: 'Показывает, как клуб набирает очки против соперников выше него в таблице (vs Stronger) и ниже него (vs Weaker).'
+      },
       shotmap: {
         t: 'Карта ударов (Shotmap)',
         b: 'Показывает точку каждого удара на поле (без послематчевых пенальти и дублей). Размер круга — ценность момента (xG). Зелёный круг — гол, синий — сейв вратаря, оранжевый — штанга, серый — мимо/блок. Нажмите на точку, чтобы увидеть автора и минуту.'
@@ -1096,6 +1213,7 @@
         return;
       }
       if(!e.target.closest('#tip-popover')) hideTip();
+      if(!e.target.closest('.search-wrap')){ const sd=document.getElementById('global-search-drop'); if(sd) sd.classList.add('hidden'); }
     });
 
     // ---------- FOOTYSTATS HEATMAP HELPERS ----------
@@ -1325,7 +1443,7 @@
                     const liveBadge = r.live ? ' <span class="badge err" style="font-size:10px;padding:1px 5px;">LIVE</span>' : '';
                     return `<tr>
                       <td class="pos-cell ${zCls} mono">${r.position}</td>
-                      <td><span class="team-line">${crestImg(r.logo)}<b>${r.team_name}</b>${liveBadge}</span></td>
+                      <td><span class="team-line">${crestImg(r.logo)}<b class="entity-link" onclick="openTeamProfile(${r.team_id})">${r.team_name}</b>${liveBadge}</span></td>
                       <td class="mono">${r.played}</td>
                       <td class="mono">${r.won}</td>
                       <td class="mono">${r.drawn}</td>
@@ -1362,7 +1480,7 @@
               <tbody>
                 ${pr.teams.map(t=>`<tr>
                   <td class="mono" style="font-weight:800;">${t.exp_position}</td>
-                  <td><span class="team-line">${crestImg(t.logo)}<b>${t.team_name}</b></span></td>
+                  <td><span class="team-line">${crestImg(t.logo)}<b class="entity-link" onclick="openTeamProfile(${t.team_id})">${t.team_name}</b></span></td>
                   <td class="mono">${t.points} <span style="color:var(--muted);font-size:11px;">(${t.played} игр)</span></td>
                   <td class="mono" style="font-weight:800;color:var(--blue-txt);">${t.exp_points}</td>
                   <td style="min-width:110px;">
@@ -1402,8 +1520,8 @@
             <tbody>
               ${pls.map(p=>`<tr>
                 <td class="mono" style="font-weight:800;">${p.rank}</td>
-                <td><span class="team-line">${avatarImg(p.photo)}<b>${p.player_name}</b></span></td>
-                <td><span class="team-line">${crestImg(p.team_logo)}<span>${p.team_name}</span></span></td>
+                <td><span class="team-line">${avatarImg(p.photo)}<b class="entity-link" onclick="if(${p.player_id || 0}) openPlayerProfile(${p.player_id || 0})">${p.player_name}</b></span></td>
+                <td><span class="team-line">${crestImg(p.team_logo)}<span class="entity-link" onclick="if(${p.team_id || 0}) openTeamProfile(${p.team_id || 0})">${p.team_name}</span></span></td>
                 <td class="mono" style="color:var(--muted);">${p.position || '—'}</td>
                 <td class="mono">${p.matches || '—'}</td>
                 <td><span class="badge ok mono" style="font-size:13px;">${p.value ?? '—'}</span></td>
@@ -1421,7 +1539,7 @@
           const mf = xi.players.filter(p=>p.position==='M');
           const fw = xi.players.filter(p=>p.position==='F' || !['G','D','M'].includes(p.position));
           const renderRow = (arr) => arr.length ? `<div class="pitch-row">${arr.map(p=>`
-            <div class="pitch-player">
+            <div class="pitch-player" style="cursor:pointer;" onclick="if(${p.player_id || 0}) openPlayerProfile(${p.player_id || 0})">
               ${avatarImg(p.photo, 'avatar-lg')}
               ${p.rating ? `<span class="pitch-rat">${Number(p.rating).toFixed(2)}</span>` : ''}
               <div class="pitch-name" title="${p.name} (${p.team_name})">${p.name}</div>
@@ -1501,13 +1619,14 @@
 
     function switchTab(name){
       hideTip();
-      ['screener','live','leagues','steam','played','truth','admin'].forEach(t=>{
+      ['screener','live','leagues','transfers','steam','played','truth','admin'].forEach(t=>{
         document.getElementById('view-'+t).classList.toggle('hidden', t!==name);
         document.getElementById('tab-'+t).classList.toggle('active', t===name);
       });
       if(name==='screener') loadScreener();
       if(name==='live') loadLive(true);
       if(name==='leagues') initLeaguesTab();
+      if(name==='transfers') initTransfersTab();
       if(name==='steam') loadSteam();
       if(name==='played') loadPlayed();
       if(name==='truth') loadTruth();
@@ -2037,7 +2156,7 @@
             const cap = pl.captain ? ' <span class="badge warn" style="font-size:9.5px;padding:0 4px;">C</span>' : '';
             const photo = pid ? `https://sports.bzzoiro.com/img/player/${pid}/?sor=true&bg=transparent` : '';
             return `<div class="lu-player">
-              <span class="team-line">${avatarImg(photo)}<span>${num ? '#'+num+' ' : ''}${name}${cap}</span></span>
+              <span class="team-line">${avatarImg(photo)}<span class="entity-link" onclick="if(${pid || 0}) openPlayerProfile(${pid || 0})">${num ? '#'+num+' ' : ''}${name}${cap}</span></span>
               <span class="mono" style="color:var(--muted);">${pos}</span>
             </div>`;
           }).join('');
@@ -2145,7 +2264,7 @@
             <thead><tr><th>Игрок</th><th>Поз.</th><th>Мин</th><th>BSD</th><th>Гол/Пас</th><th>Удары (xG)</th><th>Разбор BSD</th></tr></thead>
             <tbody>
               ${arr.map(pl=>`<tr>
-                <td><span class="team-line">${avatarImg(pl.photo)}<b>${pl.name}</b></span></td>
+                <td><span class="team-line">${avatarImg(pl.photo)}<b class="entity-link" onclick="if(${pl.player_id || 0}) openPlayerProfile(${pl.player_id || 0})">${pl.name}</b></span></td>
                 <td class="mono" style="color:var(--muted);">${pl.position || '—'}</td>
                 <td class="mono">${pl.minutes}'</td>
                 <td>${bsdPill(pl.bsd_rating ?? pl.rating)}</td>
@@ -2192,7 +2311,9 @@
       const scoreBadge = ((m.status === 'FINISHED' || m.status === 'LIVE') && m.home_goals !== null)
         ? ` <span class="badge ${m.status==='LIVE'?'err':'ok'}" style="font-size:14px;">${m.home_goals}:${m.away_goals}${m.status==='LIVE'?' LIVE':''}</span>`
         : '';
-      document.getElementById('mm-title').innerHTML = `<span class="team-line">${crestImg(logos.home, 'crest-lg')}${m.home_team} — ${m.away_team}${crestImg(logos.away, 'crest-lg')}${scoreBadge}</span>`;
+      const hClick = (m.provider==='bzzoiro' && m.home_team_id) ? `class="entity-link" onclick="openTeamProfile(${m.home_team_id})"` : '';
+      const aClick = (m.provider==='bzzoiro' && m.away_team_id) ? `class="entity-link" onclick="openTeamProfile(${m.away_team_id})"` : '';
+      document.getElementById('mm-title').innerHTML = `<span class="team-line">${crestImg(logos.home, 'crest-lg')}<span ${hClick}>${m.home_team}</span> — <span ${aClick}>${m.away_team}</span>${crestImg(logos.away, 'crest-lg')}${scoreBadge}</span>`;
       const ratLbl = m.provider === 'bzzoiro' ? 'Глобальный Elo' : 'Glicko-2';
       document.getElementById('mm-sub').innerHTML = `${crestImg(logos.league)}${m.league} (${m.country}) · Старт: <b>${m.kickoff_msk}</b> · Судья: ${m.referee || 'не указан'} · ${ratLbl} <button type="button" class="tip-btn" data-tip="glicko">?</button>: <b>${m.home_glicko ? Math.round(m.home_glicko) : '—'}</b> vs <b>${m.away_glicko ? Math.round(m.away_glicko) : '—'}</b>`;
 
@@ -2253,8 +2374,8 @@
         ctxTags.push(`<span class="badge info">Погода: ${ctx.weather.description}${tStr}</span>`);
       }
       if(ctx.venue && ctx.venue.name) ctxTags.push(`<span class="badge">Стадион: ${ctx.venue.name}</span>`);
-      if(ctx.home_coach && ctx.home_coach.name) ctxTags.push(`<span class="badge">Тренер Д: ${ctx.home_coach.name}${ctx.home_coach.tactical_profile ? ' ('+ctx.home_coach.tactical_profile+')' : ''}</span>`);
-      if(ctx.away_coach && ctx.away_coach.name) ctxTags.push(`<span class="badge">Тренер Г: ${ctx.away_coach.name}${ctx.away_coach.tactical_profile ? ' ('+ctx.away_coach.tactical_profile+')' : ''}</span>`);
+      if(ctx.home_coach && ctx.home_coach.name) ctxTags.push(`<span class="badge" style="cursor:pointer;" onclick="if(${ctx.home_coach.id || 0}) openManagerProfile(${ctx.home_coach.id || 0})">Тренер Д: <u>${ctx.home_coach.name}</u>${ctx.home_coach.tactical_profile ? ' ('+ctx.home_coach.tactical_profile+')' : ''}</span>`);
+      if(ctx.away_coach && ctx.away_coach.name) ctxTags.push(`<span class="badge" style="cursor:pointer;" onclick="if(${ctx.away_coach.id || 0}) openManagerProfile(${ctx.away_coach.id || 0})">Тренер Г: <u>${ctx.away_coach.name}</u>${ctx.away_coach.tactical_profile ? ' ('+ctx.away_coach.tactical_profile+')' : ''}</span>`);
       if(ctx.polymarket_volume) ctxTags.push(`<span class="badge ok">Polymarket 24ч: $${Math.round(ctx.polymarket_volume).toLocaleString()}</span>`);
 
       const factorsHtml = (ctx.factors && ctx.factors.length)
@@ -2506,7 +2627,7 @@
       btn.disabled = true; btn.textContent = 'Синхронизация...';
       try {
         const res = await api('/api/admin/sync-now', {method:'POST'});
-        if(res){ const mm = res.matches || {}; const oo = res.odds || {}; alert(`Готово (${mm.provider || 'ok'})! Матчей: ${mm.synced_matches ?? 0} | Рейтингов: ${mm.ratings_loaded ?? mm.recent_finished_loaded ?? 0} | С полными данными: ${mm.full_data_both_teams ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`); loadLive(); }
+        if(res){ const mm = res.matches || {}; const oo = res.odds || {}; alert(`Готово (${mm.provider || 'ok'})! Матчей: ${mm.synced_matches ?? 0} | Рейтингов клубов: ${mm.ratings_loaded ?? mm.recent_finished_loaded ?? 0} | Догружено истории команд: ${mm.history_backfilled_teams ?? 0} | Полные данные: ${mm.full_data_both_teams ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`); loadLive(); }
       } finally {
         btn.disabled = false; btn.textContent = 'Синхронизировать данные сейчас';
       }
@@ -2521,6 +2642,451 @@
           <span class="badge ${c.status==='OK'?'ok':(c.status==='FAIL'?'err':'warn')}">${c.status} (${c.latency_ms}ms)</span>
         </div>`).join('');
     }
+
+
+    // ---------- STAGE 3: GLOBAL SEARCH, TRANSFERS HUB & ENTITY PROFILES ----------
+    function fmtEur(val){
+      if(val === null || val === undefined || val === '') return '—';
+      const n = Number(val);
+      if(isNaN(n)) return '—';
+      if(n === 0) return '€0';
+      const sign = n < 0 ? '-' : '';
+      const a = Math.abs(n);
+      if(a >= 1_000_000) return `${sign}€${(a / 1_000_000).toFixed(1)}M`;
+      if(a >= 1_000) return `${sign}€${Math.round(a / 1_000)}K`;
+      return `${sign}€${Math.round(a)}`;
+    }
+
+    let searchTimer = null;
+    function onGlobalSearchInput(val){
+      const q = (val || '').trim();
+      const drop = document.getElementById('global-search-drop');
+      if(q.length < 2){ drop.classList.add('hidden'); return; }
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(async ()=>{
+        drop.classList.remove('hidden');
+        drop.innerHTML = '<div style="padding:10px 12px;font-size:12.5px;color:var(--muted);">Поиск...</div>';
+        const res = await api(`/api/search?q=${encodeURIComponent(q)}`);
+        if(!res) return;
+        let html = '';
+        if((res.teams || []).length){
+          html += '<div class="search-sec">Клубы</div>' + res.teams.map(t=>
+            `<div class="search-row" onclick="document.getElementById('global-search-drop').classList.add('hidden'); openTeamProfile(${t.id})">
+              <span class="team-line">${crestImg(t.logo)}<b>${t.name}</b></span>
+              <span style="font-size:11.5px;color:var(--muted);">${t.country || ''}</span>
+            </div>`
+          ).join('');
+        }
+        if((res.players || []).length){
+          html += '<div class="search-sec">Игроки</div>' + res.players.map(p=>
+            `<div class="search-row" onclick="document.getElementById('global-search-drop').classList.add('hidden'); openPlayerProfile(${p.id})">
+              <span class="team-line">${avatarImg(p.photo)}<b>${p.name}</b> <span class="badge" style="font-size:10px;padding:1px 5px;">${p.position || ''}</span></span>
+              <span style="font-size:11.5px;color:var(--muted);">${p.team_name || p.nationality || ''}</span>
+            </div>`
+          ).join('');
+        }
+        if((res.managers || []).length){
+          html += '<div class="search-sec">Тренеры</div>' + res.managers.map(m=>
+            `<div class="search-row" onclick="document.getElementById('global-search-drop').classList.add('hidden'); openManagerProfile(${m.id})">
+              <span class="team-line">${avatarImg(m.photo)}<b>${m.name}</b></span>
+              <span style="font-size:11.5px;color:var(--muted);">${m.team_name || m.tactical_profile || ''}</span>
+            </div>`
+          ).join('');
+        }
+        drop.innerHTML = html || '<div style="padding:12px;font-size:12.5px;color:var(--muted);text-align:center;">Ничего не найдено</div>';
+      }, 350);
+    }
+
+    // ---------- TRANSFERS HUB ----------
+    let transfersInitDone = false;
+    let transfersMode = 'feed'; // feed | ledger
+
+    async function initTransfersTab(){
+      if(!transfersInitDone){
+        transfersInitDone = true;
+        const data = await api('/api/leagues/list');
+        if(data && data.top_leagues){
+          const sel = document.getElementById('tr-league');
+          sel.innerHTML = '<option value="">Все лиги мира</option>' +
+            data.top_leagues.map(lg=>`<option value="${lg.id}">${lg.country ? lg.country + ' • ' : ''}${lg.name}</option>`).join('');
+        }
+      }
+      loadTransfersTab();
+    }
+
+    function switchTransfersMode(mode){
+      transfersMode = mode;
+      document.getElementById('tr-sub-feed').className = mode === 'feed' ? 'btn btn-primary' : 'btn';
+      document.getElementById('tr-sub-ledger').className = mode === 'ledger' ? 'btn btn-primary' : 'btn';
+      document.getElementById('tr-fee-wrap').classList.toggle('hidden', mode !== 'feed');
+      const sel = document.getElementById('tr-league');
+      if(mode === 'ledger' && !sel.value && sel.options.length > 1){
+        sel.selectedIndex = 1; // Выбираем первую Топ-лигу (АПЛ) для баланса
+      }
+      loadTransfersTab();
+    }
+
+    async function loadTransfersTab(){
+      const lid = document.getElementById('tr-league').value;
+      const body = document.getElementById('tr-body');
+      body.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:24px;">Загрузка данных о трансферах...</div>';
+
+      if(transfersMode === 'feed'){
+        const hasFee = document.getElementById('tr-has-fee').value;
+        const qs = new URLSearchParams({has_fee: hasFee, limit: '45'});
+        if(lid) qs.set('league_id', lid);
+        const data = await api('/api/transfers/feed?' + qs.toString());
+        if(!data) return;
+        const rows = data.transfers || [];
+        if(!rows.length){
+          body.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:26px;">Трансферов по выбранному фильтру не найдено.</div>';
+          return;
+        }
+        body.innerHTML = `<div class="card" style="padding:0;overflow:hidden;"><div class="table-wrap"><table>
+          <thead><tr><th>Дата</th><th>Игрок</th><th>Откуда</th><th>Куда</th><th>Тип / Сумма</th></tr></thead>
+          <tbody>
+            ${rows.map(r=>{
+              const feeTxt = (r.fee_eur && Number(r.fee_eur) > 0)
+                ? `<span class="fee-pill">${fmtEur(r.fee_eur)}</span>`
+                : `<span class="fee-pill ${String(r.transfer_type).toLowerCase().includes('loan')?'loan':'free'}">${r.transfer_type || 'Свободный / Не раскрыто'}</span>`;
+              return `<tr>
+                <td class="mono" style="color:var(--muted);font-size:12px;">${r.date || '—'}</td>
+                <td><span class="team-line">${avatarImg(r.player_photo)}<b class="entity-link" onclick="if(${r.player_id || 0}) openPlayerProfile(${r.player_id || 0})">${r.player_name}</b></span></td>
+                <td><span class="team-line">${crestImg(r.from_logo)}<span class="entity-link" onclick="if(${r.from_team_id || 0}) openTeamProfile(${r.from_team_id || 0})">${r.from_team}</span></span></td>
+                <td><span class="team-line">${crestImg(r.to_logo)}<b class="entity-link" onclick="if(${r.to_team_id || 0}) openTeamProfile(${r.to_team_id || 0})">${r.to_team}</b></span></td>
+                <td>${feeTxt}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table></div></div>`;
+      } else {
+        if(!lid){
+          body.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:24px;">Выберите конкретную лигу в фильтре выше, чтобы увидеть финансовый баланс её клубов.</div>';
+          return;
+        }
+        const data = await api(`/api/transfers/ledger?league_id=${lid}`);
+        if(!data) return;
+        const clubs = data.clubs || [];
+        if(!clubs.length){
+          body.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:24px;">Данные по трансферному балансу этой лиги отсутствуют.</div>';
+          return;
+        }
+        body.innerHTML = `<div class="card" style="padding:0;overflow:hidden;"><div class="table-wrap"><table>
+          <thead><tr><th>Клуб</th><th>Потрачено</th><th>Заработано</th><th>Чистый баланс</th><th>Состав</th><th>Обновление %</th><th>Доля аренд</th></tr></thead>
+          <tbody>
+            ${clubs.map(c=>{
+              const net = Number(c.net_spend_eur || 0);
+              return `<tr>
+                <td><span class="team-line">${crestImg(c.logo)}<b class="entity-link" onclick="if(${c.team_id || 0}) openTeamProfile(${c.team_id || 0})">${c.team_name}</b></span></td>
+                <td class="mono" style="font-weight:700;color:#dc2626;">${fmtEur(c.gross_spend_eur)}</td>
+                <td class="mono" style="font-weight:700;color:var(--green);">${fmtEur(c.gross_income_eur)}</td>
+                <td class="mono" style="font-weight:800;color:${net>0?'#dc2626':'var(--green)'};">${fmtEur(c.net_spend_eur)}</td>
+                <td class="mono">${c.squad_size ?? '—'}</td>
+                <td class="mono">${c.turnover_pct !== null && c.turnover_pct !== undefined ? Number(c.turnover_pct).toFixed(0)+'%' : '—'}</td>
+                <td class="mono">${c.loan_dependency_pct !== null && c.loan_dependency_pct !== undefined ? Number(c.loan_dependency_pct).toFixed(0)+'%' : '—'}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table></div></div>`;
+      }
+    }
+
+    // ---------- ENTITY PROFILE MODAL (Team / Player / Manager) ----------
+    function closeEntityModal(){
+      hideTip();
+      document.getElementById('entity-modal').classList.add('hidden');
+    }
+
+    async function openTeamProfile(teamId){
+      if(!teamId) return;
+      hideTip();
+      const modal = document.getElementById('entity-modal');
+      const box = document.getElementById('em-content');
+      modal.classList.remove('hidden');
+      box.innerHTML = '<div class="card" style="text-align:center;padding:30px;color:var(--muted);">Загрузка профиля клуба...</div>';
+
+      const d = await api(`/api/teams/${teamId}/profile`);
+      if(!d){ closeEntityModal(); return; }
+      const t = d.team || {};
+      const rat = d.rating || {};
+      const fm = d.form || {};
+      const tl = d.transfer_ledger || null;
+
+      const coachHtml = t.coach ? `
+        <div style="margin-top:8px;font-size:12.5px;">
+          Тренер: <b class="entity-link" onclick="if(${t.coach.id || 0}) openManagerProfile(${t.coach.id || 0})">${t.coach.name}</b>${t.coach.since ? ' (с '+t.coach.since+')' : ''}
+          ${t.coach.appointment_effect ? `<span class="badge ${Number(t.coach.appointment_effect.ppm_change)>=0?'ok':'err'}" style="margin-left:6px;">Эффект: ${t.coach.appointment_effect.before.ppm} → ${t.coach.appointment_effect.after.ppm} PPG (${Number(t.coach.appointment_effect.ppm_change)>=0?'+':''}${t.coach.appointment_effect.ppm_change})</span> <button type="button" class="tip-btn" data-tip="coach_effect">?</button>` : ''}
+        </div>` : '';
+
+      const heroHtml = `
+        <div class="profile-hero">
+          <div style="display:flex;gap:14px;align-items:center;">
+            ${t.logo ? `<img src="${t.logo}" class="profile-photo" onload="if(this.naturalWidth<=1)this.style.display='none'" onerror="this.style.display='none'" alt="" />` : ''}
+            <div>
+              <div style="font-size:21px;font-weight:800;color:#0f172a;">${t.name}</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">${t.country || ''}${t.venue && t.venue.name ? ' · Стадион: <b>'+t.venue.name+'</b>' + (t.venue.capacity ? ' ('+Number(t.venue.capacity).toLocaleString()+')' : '') : ''}</div>
+              ${coachHtml}
+            </div>
+          </div>
+          <button class="btn" onclick="closeEntityModal()">Закрыть</button>
+        </div>`;
+
+      const ratingsHtml = rat && (rat.global_rating || rat.attack) ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Сила клуба (многолетняя база Bzzoiro)</div>
+          <div class="summary-strip" style="margin-bottom:0;">
+            <div class="stat-tile"><div class="stat-tile-lbl">Глобальный Elo</div><div class="stat-tile-val mono">${rat.global_rating ? Math.round(rat.global_rating) : '—'} <span style="font-size:12px;color:var(--muted);">${rat.global_rank ? '#'+rat.global_rank : ''}</span></div></div>
+            <div class="stat-tile blue"><div class="stat-tile-lbl">Атака / Оборона</div><div class="stat-tile-val mono" style="font-size:18px;">${rat.attack ?? '—'} / ${rat.defence ?? '—'}</div></div>
+            <div class="stat-tile"><div class="stat-tile-lbl">Ожид. голы (Заб/Проп)</div><div class="stat-tile-val mono" style="font-size:18px;">${rat.goals_for ?? '—'} / ${rat.goals_against ?? '—'}</div></div>
+            <div class="stat-tile amber"><div class="stat-tile-lbl">Матчей в базе</div><div class="stat-tile-val mono" style="font-size:18px;">${rat.global_matches ?? (rat.effective_matches ? Math.round(rat.effective_matches) : '—')}</div></div>
+          </div>
+        </div>` : '';
+
+      const formBlocks = [
+        ['Все (20)', fm.overall],
+        ['Дома', fm.home],
+        ['В гостях', fm.away],
+        ['Против сильных', fm.vs_stronger],
+        ['Против слабых', fm.vs_weaker],
+      ].filter(x => x[1] && x[1].matches > 0);
+
+      const formHtml = formBlocks.length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Разбивка формы и силы соперников <button type="button" class="tip-btn" data-tip="vs_strength">?</button></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Срез</th><th>Игр</th><th>В / Н / П</th><th>Голы</th><th>PPG</th></tr></thead>
+            <tbody>
+              ${formBlocks.map(([lbl, b])=>`<tr>
+                <td><b>${lbl}</b></td>
+                <td class="mono">${b.matches}</td>
+                <td class="mono">${b.won} / ${b.drawn} / ${b.lost}</td>
+                <td class="mono">${b.goals_for}:${b.goals_against}</td>
+                <td>${ppgPill(b.points_per_match)}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      const ledgerHtml = tl && (tl.gross_spend_eur !== undefined || tl.net_spend_eur !== undefined) ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Трансферный баланс клуба</div>
+          <div class="grid-3">
+            <div class="kpi"><div class="kpi-lbl">Потрачено</div><div class="kpi-val mono" style="color:#dc2626;">${fmtEur(tl.gross_spend_eur)}</div></div>
+            <div class="kpi"><div class="kpi-lbl">Заработано</div><div class="kpi-val mono" style="color:var(--green);">${fmtEur(tl.gross_income_eur)}</div></div>
+            <div class="kpi"><div class="kpi-lbl">Чистый баланс · Обновление</div><div class="kpi-val mono">${fmtEur(tl.net_spend_eur)} · ${tl.turnover_pct !== undefined && tl.turnover_pct !== null ? Math.round(tl.turnover_pct)+'%' : '—'}</div></div>
+          </div>
+        </div>` : '';
+
+      const availBadge = (pl) => {
+        if(pl.availability === 'injured') return `<span class="badge err">Травма${pl.injury_type ? ': '+pl.injury_type : ''}${pl.injury_expected_return ? ' (до '+pl.injury_expected_return+')' : ''}</span>`;
+        if(pl.availability === 'suspended') return '<span class="badge err">Дисквалификация</span>';
+        if(pl.availability === 'doubtful') return `<span class="badge warn">Под вопросом${pl.injury_type ? ': '+pl.injury_type : ''}</span>`;
+        return '<span class="badge ok">Доступен</span>';
+      };
+
+      const squadHtml = (d.squad || []).length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Состав основы и лазарет (${d.squad.length} игроков)</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Игрок</th><th>Поз.</th><th>Игр (365д)</th><th>Стоимость</th><th>Статус</th></tr></thead>
+            <tbody>
+              ${d.squad.map(pl=>`<tr>
+                <td><span class="team-line">${avatarImg(pl.photo)}<b class="entity-link" onclick="openPlayerProfile(${pl.id})">${pl.shirt_number ? '#'+pl.shirt_number+' ' : ''}${pl.name}</b></span></td>
+                <td class="mono">${pl.specific_position || pl.position || '—'}</td>
+                <td class="mono">${pl.apps_365d}</td>
+                <td class="mono">${fmtEur(pl.market_value_eur)}</td>
+                <td>${availBadge(pl)}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      const renderFx = (arr, isRes) => (arr || []).length ? arr.map(e=>`
+        <div class="live-item clickable" style="margin-bottom:7px;" onclick="closeEntityModal(); openMatchModal(${e.match_id || 'null'}, ${e.bzz_event_id || 'null'})">
+          <div class="live-meta"><span>${e.league}</span><span class="mono">${e.kickoff_msk}</span></div>
+          <div class="live-row"><span class="team-line">${crestImg(e.home_logo)}<b>${e.home_team}</b></span><span class="live-sc">${isRes && e.home_goals!==null ? e.home_goals : ''}</span></div>
+          <div class="live-row"><span class="team-line">${crestImg(e.away_logo)}<span>${e.away_team}</span></span><span class="live-sc">${isRes && e.away_goals!==null ? e.away_goals : ''}</span></div>
+        </div>`).join('') : '<div style="font-size:12.5px;color:var(--muted);">Нет матчей</div>';
+
+      const fxHtml = `<div class="grid-2">
+        <div class="card"><div class="card-title" style="margin-bottom:8px;">Ближайшие матчи</div>${renderFx(d.upcoming, false)}</div>
+        <div class="card"><div class="card-title" style="margin-bottom:8px;">Последние результаты</div>${renderFx(d.recent, true)}</div>
+      </div>`;
+
+      box.innerHTML = heroHtml + ratingsHtml + formHtml + ledgerHtml + squadHtml + fxHtml;
+    }
+
+    async function openPlayerProfile(playerId){
+      if(!playerId) return;
+      hideTip();
+      const modal = document.getElementById('entity-modal');
+      const box = document.getElementById('em-content');
+      modal.classList.remove('hidden');
+      box.innerHTML = '<div class="card" style="text-align:center;padding:30px;color:var(--muted);">Загрузка профиля игрока...</div>';
+
+      const d = await api(`/api/players/${playerId}/profile`);
+      if(!d){ closeEntityModal(); return; }
+      const p = d.player || {};
+      const st = d.stats_summary || {};
+      const posAll = (p.positions_detailed && p.positions_detailed.length) ? p.positions_detailed.join(', ') : (p.specific_position || p.position || '—');
+
+      const heroHtml = `
+        <div class="profile-hero">
+          <div style="display:flex;gap:14px;align-items:center;">
+            ${p.photo ? `<img src="${p.photo}" class="profile-photo" style="border-radius:50%;" onload="if(this.naturalWidth<=1)this.style.display='none'" onerror="this.style.display='none'" alt="" />` : ''}
+            <div>
+              <div style="font-size:21px;font-weight:800;color:#0f172a;">${p.shirt_number ? '#'+p.shirt_number+' ' : ''}${p.name}</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${p.team_name ? `<span class="team-line">${crestImg(p.team_logo)}<b class="entity-link" onclick="if(${p.team_id || 0}) openTeamProfile(${p.team_id || 0})">${p.team_name}</b></span>` : ''}
+                <span>Позиция: <b>${posAll}</b></span>
+                ${p.nationality ? `<span>Страна: <b>${p.nationality}</b></span>` : ''}
+                ${p.date_of_birth ? `<span>Д.р.: <b>${p.date_of_birth}</b></span>` : ''}
+                ${p.height_cm ? `<span>Рост: <b>${p.height_cm} см</b></span>` : ''}
+                ${p.preferred_foot ? `<span>Нога: <b>${p.preferred_foot}</b></span>` : ''}
+              </div>
+              <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
+                ${p.market_value_eur ? `<span class="badge ok">Стоимость: ${fmtEur(p.market_value_eur)}</span>` : ''}
+                ${p.contract_until ? `<span class="badge">Контракт до: ${p.contract_until}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button class="btn" onclick="closeEntityModal()">Закрыть</button>
+        </div>`;
+
+      const kpiHtml = `
+        <div class="summary-strip">
+          <div class="stat-tile"><div class="stat-tile-lbl">Ср. BSD Rating</div><div class="stat-tile-val mono" style="color:var(--green);">${st.avg_bsd_rating ?? st.avg_rating ?? '—'}</div></div>
+          <div class="stat-tile"><div class="stat-tile-lbl">Голы / Ассисты</div><div class="stat-tile-val mono">${st.goals || 0} / ${st.assists || 0}</div></div>
+          <div class="stat-tile blue"><div class="stat-tile-lbl">xG / xA (послед. игры)</div><div class="stat-tile-val mono">${st.xg || 0} / ${st.xa || 0}</div></div>
+          <div class="stat-tile amber"><div class="stat-tile-lbl">Матчи / Минуты</div><div class="stat-tile-val mono">${st.matches || 0} / ${st.minutes || 0}'</div></div>
+        </div>`;
+
+      const logHtml = (d.match_log || []).length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Последние матчи и оценки BSD Rating <button type="button" class="tip-btn" data-tip="bsd_rating">?</button></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Дата</th><th>Матч</th><th>Мин</th><th>BSD</th><th>Гол/Пас</th><th>Удары (xG)</th></tr></thead>
+            <tbody>
+              ${d.match_log.map(m=>`<tr class="clickable" onclick="if(${m.event_id || 0}){ closeEntityModal(); openMatchModal(null, ${m.event_id || 0}); }">
+                <td class="mono" style="color:var(--muted);">${m.date || '—'}</td>
+                <td><b>${m.match_label}</b></td>
+                <td class="mono">${m.minutes}'</td>
+                <td><span class="badge ok mono">${m.bsd_rating ?? m.rating ?? '—'}</span></td>
+                <td class="mono">${m.goals} / ${m.assists}</td>
+                <td class="mono">${m.shots} (${m.xg})</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      const careerHtml = (d.career || []).length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Карьера по сезонам</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Сезон</th><th>Клуб / Турнир</th><th>Игр</th><th>Голы</th><th>Пасы</th><th>Рейтинг</th></tr></thead>
+            <tbody>
+              ${d.career.map(c=>`<tr>
+                <td class="mono">${c.season || c.year || '—'}</td>
+                <td><b>${c.team_name || (c.team && c.team.name) || '—'}</b> <span style="color:var(--muted);font-size:11.5px;">${c.league_name || (c.league && c.league.name) || ''}</span></td>
+                <td class="mono">${c.matches ?? c.appearances ?? '—'}</td>
+                <td class="mono">${c.goals ?? '—'}</td>
+                <td class="mono">${c.assists ?? '—'}</td>
+                <td class="mono">${c.avg_rating ?? c.rating ?? '—'}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      const trHtml = (d.transfers || []).length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">История трансферов</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Дата</th><th>Откуда</th><th>Куда</th><th>Сумма / Тип</th></tr></thead>
+            <tbody>
+              ${d.transfers.map(tr=>`<tr>
+                <td class="mono" style="color:var(--muted);">${String(tr.date || tr.transfer_date || '—').slice(0,10)}</td>
+                <td>${tr.from_team_name || (tr.from_team && tr.from_team.name) || '—'}</td>
+                <td><b>${tr.to_team_name || (tr.to_team && tr.to_team.name) || '—'}</b></td>
+                <td>${tr.fee_eur ? `<span class="fee-pill">${fmtEur(tr.fee_eur)}</span>` : `<span class="fee-pill free">${tr.transfer_type || tr.type || '—'}</span>`}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      box.innerHTML = heroHtml + kpiHtml + logHtml + careerHtml + trHtml;
+    }
+
+    async function openManagerProfile(managerId){
+      if(!managerId) return;
+      hideTip();
+      const modal = document.getElementById('entity-modal');
+      const box = document.getElementById('em-content');
+      modal.classList.remove('hidden');
+      box.innerHTML = '<div class="card" style="text-align:center;padding:30px;color:var(--muted);">Загрузка тактического профиля тренера...</div>';
+
+      const d = await api(`/api/managers/${managerId}/profile`);
+      if(!d){ closeEntityModal(); return; }
+      const m = d.manager || {};
+
+      const pressPct = m.pressing_intensity !== null && m.pressing_intensity !== undefined ? Math.round(Number(m.pressing_intensity) * 100) : null;
+      const heroHtml = `
+        <div class="profile-hero">
+          <div style="display:flex;gap:14px;align-items:center;">
+            ${m.photo ? `<img src="${m.photo}" class="profile-photo" style="border-radius:50%;" onload="if(this.naturalWidth<=1)this.style.display='none'" onerror="this.style.display='none'" alt="" />` : ''}
+            <div>
+              <div style="font-size:21px;font-weight:800;color:#0f172a;">${m.name}</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:3px;">
+                ${m.team_name ? `Текущий клуб: <b class="entity-link" onclick="if(${m.team_id || 0}) openTeamProfile(${m.team_id || 0})">${m.team_name}</b> · ` : ''}
+                ${m.nationality || ''}
+              </div>
+              <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                ${m.tactical_profile ? `<span class="badge ok">Профиль: ${m.tactical_profile}</span>` : ''}
+                ${m.preferred_formation ? `<span class="badge info">Схема: ${m.preferred_formation}</span>` : ''}
+                ${m.defensive_line ? `<span class="badge">Линия обороны: ${m.defensive_line}</span>` : ''}
+                ${pressPct !== null ? `<span class="badge warn">Прессинг: ${pressPct}%</span>` : ''}
+                ${m.discipline ? `<span class="badge">Дисциплина: ${m.discipline}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button class="btn" onclick="closeEntityModal()">Закрыть</button>
+        </div>`;
+
+      const statsHtml = `
+        <div class="summary-strip">
+          <div class="stat-tile"><div class="stat-tile-lbl">Матчей всего</div><div class="stat-tile-val mono">${m.matches_total ?? '—'}</div></div>
+          <div class="stat-tile"><div class="stat-tile-lbl">Процент побед</div><div class="stat-tile-val mono" style="color:var(--green);">${m.win_pct !== null && m.win_pct !== undefined ? Number(m.win_pct).toFixed(1)+'%' : '—'}</div></div>
+          <div class="stat-tile blue"><div class="stat-tile-lbl">Забивает / матч</div><div class="stat-tile-val mono">${m.avg_goals_scored ?? '—'}</div></div>
+          <div class="stat-tile amber"><div class="stat-tile-lbl">Пропускает / матч</div><div class="stat-tile-val mono">${m.avg_goals_conceded ?? '—'}</div></div>
+        </div>`;
+
+      const careerHtml = (d.career || []).length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Карьера и эффект назначения <button type="button" class="tip-btn" data-tip="coach_effect">?</button></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Клуб</th><th>Период</th><th>Игр</th><th>В / Н / П</th><th>PPG</th><th>Эффект назначения (10 игр до → после)</th></tr></thead>
+            <tbody>
+              ${d.career.map(sp=>{
+                const ef = sp.appointment_effect;
+                const efTxt = ef ? `<span class="badge ${Number(ef.ppm_change)>=0?'ok':'err'}">${ef.before.ppm} → ${ef.after.ppm} (${Number(ef.ppm_change)>=0?'+':''}${ef.ppm_change})</span>` : '<span style="color:var(--muted)">—</span>';
+                const tObj = sp.team || {};
+                const tid = sp.team_id || tObj.id;
+                const tname = sp.team_name || tObj.name || '—';
+                return `<tr>
+                  <td><b class="entity-link" onclick="if(${tid || 0}) openTeamProfile(${tid || 0})">${tname}</b></td>
+                  <td class="mono" style="font-size:11.5px;color:var(--muted);">${String(sp.start_date || '').slice(0,10)} – ${sp.end_date ? String(sp.end_date).slice(0,10) : 'н.в.'}</td>
+                  <td class="mono">${sp.matches ?? '—'}</td>
+                  <td class="mono">${sp.wins ?? 0} / ${sp.draws ?? 0} / ${sp.losses ?? 0}</td>
+                  <td>${ppgPill(sp.ppm)}</td>
+                  <td>${efTxt}</td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      box.innerHTML = heroHtml + statsHtml + careerHtml;
+    }
+
 
     init();
   </script>

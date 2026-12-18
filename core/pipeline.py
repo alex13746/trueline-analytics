@@ -5,6 +5,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
+    build_split_from_team_fixtures,
     bzzoiro_img_url,
     compute_injury_impact,
     decode_bzzoiro_external_id,
@@ -140,7 +141,7 @@ class AnalyticsPipeline:
         d_to_all = (now + timedelta(days=2)).strftime("%Y-%m-%d")
 
         # 1. Глобальная таблица рейтингов силы (attack, defence, goals_for/against, global Elo, effective_matches)
-        ratings_list = await self.bzz.get_ratings(limit=500)
+        ratings_list = await self.bzz.get_all_ratings(max_pages=6)
         ratings_by_team: dict[int, dict] = {}
         for r in ratings_list:
             t_obj = r.get("team") if isinstance(r.get("team"), dict) else {}
@@ -190,9 +191,11 @@ class AnalyticsPipeline:
 
         synced = 0
         enriched_deep = 0
+        history_backfilled_teams = 0
         full_data_cnt = 0
         low_data_cnt = 0
         projections_cache: dict[int, dict | None] = {}
+        team_history_cache: dict[tuple[int, bool], dict] = {}
 
         for p in parsed_list[:220]:
             bzz_id = p["bzz_event_id"]
@@ -252,16 +255,57 @@ class AnalyticsPipeline:
             polymarket_data = existing_model.get("polymarket")
             motivation_data = existing_model.get("motivation") or {}
 
-            if is_top and enriched_deep < 14:
+            # Вспомогательная догрузка многолетней истории команды (прошлые сезоны + все турниры)
+            async def _ensure_multiyear_split(tid: int, is_home_side: bool, cur_split: dict, cur_rating: dict | None) -> dict:
+                nonlocal history_backfilled_teams
+                if tid <= 0:
+                    return cur_split
+                c_key = (tid, is_home_side)
+                if c_key in team_history_cache:
+                    return team_history_cache[c_key]
+
+                sp = dict(cur_split or {})
+                # Подмешиваем таблицу текущей лиги, если пусто
+                if not sp.get("matches_all") and tid in standings_form_by_team:
+                    sp = dict(standings_form_by_team[tid])
+
+                eff_m = int(round(float((cur_rating or {}).get("effective_matches") or 0)))
+                glob_m = int((cur_rating or {}).get("global_matches") or 0)
+                need_more = (int(sp.get("matches_all") or 0) < 5) or (not sp.get("form5"))
+
+                # Загружаем многолетнюю форму без ограничения по 1 лиге (берёт прошлые сезоны и дивизионы)
+                if need_more and history_backfilled_teams < 45:
+                    history_backfilled_teams += 1
+                    f_raw = await self.bzz.get_team_form(tid, last=25, league_id=None)
+                    if f_raw:
+                        sp_multi = parse_bzzoiro_form_to_split(f_raw, is_home=is_home_side)
+                        if int(sp_multi.get("matches_all") or 0) > int(sp.get("matches_all") or 0) or not sp.get("form5"):
+                            sp = sp_multi
+
+                    # Если даже /form/ вернул < 5 матчей — поднимаем архив завершённых матчей за прошлые годы
+                    if int(sp.get("matches_all") or 0) < 5:
+                        fx_raw = await self.bzz.get_team_fixtures(tid, status="finished", limit=30)
+                        sp_fx = build_split_from_team_fixtures(tid, fx_raw, is_home=is_home_side)
+                        if int(sp_fx.get("matches_all") or 0) > int(sp.get("matches_all") or 0):
+                            sp = sp_fx
+
+                # Если есть многолетний рейтинг (global_matches / effective_matches), фиксируем глубину истории
+                if eff_m > 0 or glob_m > 0:
+                    sp["effective_matches"] = eff_m
+                    sp["global_matches"] = glob_m
+                team_history_cache[c_key] = sp
+                return sp
+
+            if is_top and enriched_deep < 18:
                 enriched_deep += 1
                 if h_tid > 0:
-                    hf_raw = await self.bzz.get_team_form(h_tid, last=10, league_id=lid if lid > 0 else None)
+                    hf_raw = await self.bzz.get_team_form(h_tid, last=20, league_id=lid if lid > 0 else None)
                     if hf_raw:
                         home_split = parse_bzzoiro_form_to_split(hf_raw, is_home=True)
                     h_sq = await self.bzz.get_team_squad(h_tid, played_within_days=90)
                     home_inj_imp = compute_injury_impact(h_sq, team_name=p["home_team"])
                 if a_tid > 0:
-                    af_raw = await self.bzz.get_team_form(a_tid, last=10, league_id=lid if lid > 0 else None)
+                    af_raw = await self.bzz.get_team_form(a_tid, last=20, league_id=lid if lid > 0 else None)
                     if af_raw:
                         away_split = parse_bzzoiro_form_to_split(af_raw, is_home=False)
                     a_sq = await self.bzz.get_team_squad(a_tid, played_within_days=90)
@@ -285,26 +329,34 @@ class AnalyticsPipeline:
                 if combined_inj:
                     match.injuries_json = json.dumps(combined_inj[:20], ensure_ascii=False)
 
-            # Если матч вне первой волны глубокого обогащения, заполняем PPG и форму из таблицы лиги
-            if not home_split and h_tid in standings_form_by_team:
-                home_split = dict(standings_form_by_team[h_tid])
-            if not away_split and a_tid in standings_form_by_team:
-                away_split = dict(standings_form_by_team[a_tid])
+            # Многолетняя догрузка для ЛЮБОЙ команды (включая новичков лиг и все лиги мира)
+            home_split = await _ensure_multiyear_split(h_tid, True, home_split, hr)
+            away_split = await _ensure_multiyear_split(a_tid, False, away_split, ar)
 
             # Заполняем поля БД из сплитов и рейтингов
             if home_split:
                 match.home_ppg_all = home_split.get("ppg_all")
                 if home_split.get("ppg_home") is not None:
                     match.home_ppg_home = home_split.get("ppg_home")
+                if home_split.get("btts_home") is not None or home_split.get("btts_all") is not None:
+                    match.home_btts_pct = home_split.get("btts_home") if home_split.get("btts_home") is not None else home_split.get("btts_all")
+                if home_split.get("over25_home") is not None or home_split.get("over25_all") is not None:
+                    match.home_over25_pct = home_split.get("over25_home") if home_split.get("over25_home") is not None else home_split.get("over25_all")
             if away_split:
                 match.away_ppg_all = away_split.get("ppg_all")
                 if away_split.get("ppg_away") is not None:
                     match.away_ppg_away = away_split.get("ppg_away")
+                if away_split.get("btts_away") is not None or away_split.get("btts_all") is not None:
+                    match.away_btts_pct = away_split.get("btts_away") if away_split.get("btts_away") is not None else away_split.get("btts_all")
+                if away_split.get("over25_away") is not None or away_split.get("over25_all") is not None:
+                    match.away_over25_pct = away_split.get("over25_away") if away_split.get("over25_away") is not None else away_split.get("over25_all")
 
             h_eff_cnt = int(round(float((hr or {}).get("effective_matches") or 0)))
             a_eff_cnt = int(round(float((ar or {}).get("effective_matches") or 0)))
-            match.home_matches_played = max(int(home_split.get("matches_all") or 0), h_eff_cnt)
-            match.away_matches_played = max(int(away_split.get("matches_all") or 0), a_eff_cnt)
+            h_glob_cnt = min(100, int((hr or {}).get("global_matches") or 0))
+            a_glob_cnt = min(100, int((ar or {}).get("global_matches") or 0))
+            match.home_matches_played = max(int(home_split.get("matches_all") or 0), h_eff_cnt, h_glob_cnt)
+            match.away_matches_played = max(int(away_split.get("matches_all") or 0), a_eff_cnt, a_glob_cnt)
 
             if match.home_matches_played >= 5 and match.away_matches_played >= 5:
                 full_data_cnt += 1
@@ -417,6 +469,7 @@ class AnalyticsPipeline:
             "raw_received": len(raw_events),
             "synced_matches": synced,
             "deep_enriched_top": enriched_deep,
+            "history_backfilled_teams": history_backfilled_teams,
             "full_data_both_teams": full_data_cnt,
             "low_data_matches": low_data_cnt,
         }
@@ -684,7 +737,7 @@ class AnalyticsPipeline:
             raw_games = await self.sstats.get_games_list(upcoming=True, limit=150)
 
         history_raw = await self.sstats.fetch_finished_games_for_leagues(
-            priority_league_ids, days_back=180, max_records=3000
+            priority_league_ids, days_back=365, max_records=3000
         )
         recent_finished = [p for raw in history_raw if (p := parse_sstats_game(raw))]
         split_by_name, split_by_id, league_avgs = build_team_split_maps(recent_finished)
@@ -703,7 +756,7 @@ class AnalyticsPipeline:
         extra_team_rows = []
         if missing_team_ids:
             extra_team_rows = await self.sstats.fetch_finished_games_for_teams(
-                missing_team_ids, days_back=240, batch_size=50, max_batches=2
+                missing_team_ids, days_back=730, batch_size=50, max_batches=3
             )
             if extra_team_rows:
                 recent_finished.extend([p for raw in extra_team_rows if (p := parse_sstats_game(raw))])

@@ -15,6 +15,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
+    aggregate_player_match_log,
     bzzoiro_img_url,
     clean_shotmap,
     decode_bzzoiro_external_id,
@@ -103,7 +104,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.1.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.2.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -852,6 +853,367 @@ def create_app() -> FastAPI:
             },
         }
 
+
+    # ---------------- Stage 3: Global Search, Team / Player / Manager Profiles & Transfers Hub ----------------
+    @app.get("/api/search")
+    async def api_global_search(
+        q: str = Query(..., min_length=2, max_length=80),
+        _: dict = Depends(require_user),
+    ):
+        query_str = q.strip()
+        if len(query_str) < 2 or not settings.bzzoiro_api_key.strip():
+            return {"query": query_str, "teams": [], "players": [], "managers": []}
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            teams_raw, players_raw, managers_raw = await asyncio.gather(
+                bzz.search_teams(query_str, limit=8),
+                bzz.search_players(query_str, limit=10),
+                bzz.search_managers(query_str, limit=6),
+            )
+
+        teams = [
+            {
+                "id": int(t["id"]),
+                "name": str(t.get("name") or ""),
+                "country": str(t.get("country") or ""),
+                "logo": bzzoiro_img_url("team", int(t["id"])),
+            }
+            for t in (teams_raw or [])
+            if isinstance(t, dict) and t.get("id")
+        ]
+        players = [
+            {
+                "id": int(p["id"]),
+                "name": str(p.get("name") or ""),
+                "position": str(p.get("specific_position") or p.get("position") or ""),
+                "nationality": str(p.get("nationality_code") or p.get("nationality") or ""),
+                "team_id": p.get("team_id") or ((p.get("current_team") or {}).get("id") if isinstance(p.get("current_team"), dict) else None),
+                "team_name": str(((p.get("current_team") or {}).get("name") if isinstance(p.get("current_team"), dict) else p.get("team_name")) or ""),
+                "photo": bzzoiro_img_url("player", int(p["id"]), transparent=True, sor=True),
+            }
+            for p in (players_raw or [])
+            if isinstance(p, dict) and p.get("id")
+        ]
+        managers = [
+            {
+                "id": int(m["id"]),
+                "name": str(m.get("name") or ""),
+                "tactical_profile": str(m.get("tactical_profile") or ""),
+                "team_name": str(((m.get("current_team") or {}).get("name") if isinstance(m.get("current_team"), dict) else "") or ""),
+                "photo": bzzoiro_img_url("manager", int(m["id"]), transparent=False),
+            }
+            for m in (managers_raw or [])
+            if isinstance(m, dict) and m.get("id")
+        ]
+        return {"query": query_str, "teams": teams, "players": players, "managers": managers}
+
+    @app.get("/api/teams/{team_id}/profile")
+    async def api_team_profile(
+        team_id: int,
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            raise HTTPException(status_code=400, detail="Для профиля клуба требуется BZZOIRO_API_KEY")
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            det, ratings_rows, form_raw, squad_raw, up_raw, fin_raw, ledger_raw = await asyncio.gather(
+                bzz.get_team_detail(team_id),
+                bzz.get_ratings(team_id=team_id, limit=5),
+                bzz.get_team_form(team_id, last=20, league_id=None),
+                bzz.get_team_squad(team_id, played_within_days=90),
+                bzz.get_team_fixtures(team_id, status="upcoming", limit=8),
+                bzz.get_team_fixtures(team_id, status="finished", limit=12),
+                bzz.get_transfer_ledger(team_id=team_id),
+            )
+            # Если фильтр 90 дней пуст (межсезонье), берём более широкое окно 365 дней
+            if not squad_raw:
+                squad_raw = await bzz.get_team_squad(team_id, played_within_days=365)
+
+            coach_obj = (det or {}).get("current_coach") or (det or {}).get("coach")
+            coach_id = coach_obj.get("id") if isinstance(coach_obj, dict) else None
+            coach_effect = None
+            if coach_id:
+                spells = await bzz.get_manager_career(int(coach_id), window=10)
+                if spells and isinstance(spells[0], dict):
+                    coach_effect = spells[0].get("appointment_effect")
+
+        if not det and not ratings_rows and not squad_raw:
+            raise HTTPException(status_code=404, detail="Профиль клуба не найден в Bzzoiro API")
+
+        det = det or {}
+        rat = ratings_rows[0] if ratings_rows else None
+        venue = det.get("venue") if isinstance(det.get("venue"), dict) else {}
+        venue_id = venue.get("id") or det.get("venue_id")
+
+        squad_norm = []
+        pos_order = {"G": 0, "D": 1, "M": 2, "F": 3}
+        for pl in (squad_raw or []):
+            if not isinstance(pl, dict):
+                continue
+            pid = pl.get("id") or pl.get("player_id")
+            if not pid:
+                continue
+            pos = str(pl.get("position") or "").upper()[:1]
+            squad_norm.append({
+                "id": int(pid),
+                "name": str(pl.get("name") or pl.get("player_name") or "Игрок"),
+                "photo": bzzoiro_img_url("player", int(pid), transparent=True, sor=True),
+                "position": pos,
+                "specific_position": str(pl.get("specific_position") or pos),
+                "shirt_number": pl.get("shirt_number") or pl.get("number"),
+                "nationality": str(pl.get("nationality_code") or pl.get("nationality") or ""),
+                "market_value_eur": pl.get("market_value_eur"),
+                "apps_365d": pl.get("apps_365d") or 0,
+                "availability": str(pl.get("availability") or "available").lower(),
+                "injury_type": str(pl.get("injury_type") or ""),
+                "injury_expected_return": pl.get("injury_expected_return"),
+            })
+        squad_norm.sort(key=lambda x: (pos_order.get(x["position"], 9), -(x["market_value_eur"] or 0), -(x["apps_365d"] or 0)))
+
+        # Сопоставляем матчи с локальной БД
+        parsed_up = [p for r in (up_raw or []) if (p := parse_bzzoiro_event(r))]
+        parsed_fin = [p for r in (fin_raw or []) if (p := parse_bzzoiro_event(r))]
+        ext_ids = [p["external_id"] for p in (parsed_up + parsed_fin)]
+        local_map = {}
+        if ext_ids:
+            m_res = await db.execute(select(Match.id, Match.external_id).where(Match.external_id.in_(ext_ids)))
+            local_map = {ext: mid for mid, ext in m_res.all()}
+
+        def _fmt_fx(pe: dict) -> dict:
+            return {
+                "bzz_event_id": pe["bzz_event_id"],
+                "match_id": local_map.get(pe["external_id"]),
+                "kickoff_msk": to_msk_str(pe["kickoff_at"], "%d.%m.%Y %H:%M"),
+                "league": pe["league_name"],
+                "home_team_id": pe["home_team_id"],
+                "away_team_id": pe["away_team_id"],
+                "home_team": pe["home_team"],
+                "away_team": pe["away_team"],
+                "home_logo": bzzoiro_img_url("team", pe["home_team_id"]),
+                "away_logo": bzzoiro_img_url("team", pe["away_team_id"]),
+                "home_goals": pe["home_goals"],
+                "away_goals": pe["away_goals"],
+                "status": pe["status"],
+            }
+
+        ledger_obj = None
+        if isinstance(ledger_raw, dict):
+            ledger_obj = ledger_raw.get("club") or (ledger_raw.get("clubs")[0] if isinstance(ledger_raw.get("clubs"), list) and ledger_raw["clubs"] else ledger_raw)
+        elif isinstance(ledger_raw, list) and ledger_raw:
+            ledger_obj = ledger_raw[0]
+
+        t_name = str(det.get("name") or ((rat.get("team") or {}).get("name") if isinstance(rat, dict) else None) or f"Club #{team_id}")
+        return {
+            "team": {
+                "id": team_id,
+                "name": t_name,
+                "country": str(det.get("country") or ""),
+                "country_code": str(det.get("country_code") or ""),
+                "logo": bzzoiro_img_url("team", team_id),
+                "venue": {
+                    "id": venue_id,
+                    "name": str(venue.get("name") or det.get("venue_name") or ""),
+                    "city": str(venue.get("city") or ""),
+                    "capacity": venue.get("capacity"),
+                    "photo": bzzoiro_img_url("venue", venue_id, transparent=False),
+                } if (venue or venue_id) else None,
+                "coach": {
+                    "id": coach_id,
+                    "name": str(coach_obj.get("name") or ""),
+                    "since": coach_obj.get("since"),
+                    "photo": bzzoiro_img_url("manager", coach_id, transparent=False),
+                    "appointment_effect": coach_effect,
+                } if isinstance(coach_obj, dict) and coach_obj.get("name") else None,
+            },
+            "rating": rat,
+            "form": form_raw,
+            "squad": squad_norm[:40],
+            "upcoming": [_fmt_fx(p) for p in parsed_up[:8]],
+            "recent": [_fmt_fx(p) for p in parsed_fin[:12]],
+            "transfer_ledger": ledger_obj,
+        }
+
+    @app.get("/api/players/{player_id}/profile")
+    async def api_player_profile(
+        player_id: int,
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            raise HTTPException(status_code=400, detail="Для профиля игрока требуется BZZOIRO_API_KEY")
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            bio, stats_raw, career_raw, transfers_raw, nat_raw = await asyncio.gather(
+                bzz.get_player_detail(player_id),
+                bzz.get_player_stats(player_id, limit=25),
+                bzz.get_player_career(player_id),
+                bzz.get_player_transfers(player_id),
+                bzz.get_player_national_team(player_id),
+            )
+        if not bio:
+            raise HTTPException(status_code=404, detail="Профиль игрока не найден в Bzzoiro API")
+
+        cur_team = bio.get("current_team") if isinstance(bio.get("current_team"), dict) else {}
+        tid = bio.get("team_id") or cur_team.get("id")
+        agg = aggregate_player_match_log(stats_raw)
+
+        return {
+            "player": {
+                "id": player_id,
+                "name": str(bio.get("name") or f"Player #{player_id}"),
+                "photo": bzzoiro_img_url("player", player_id, transparent=True, sor=True),
+                "position": str(bio.get("position") or ""),
+                "specific_position": str(bio.get("specific_position") or bio.get("position") or ""),
+                "positions_detailed": bio.get("positions_detailed") or [],
+                "date_of_birth": bio.get("date_of_birth"),
+                "height_cm": bio.get("height") or bio.get("height_cm"),
+                "preferred_foot": bio.get("preferred_foot"),
+                "shirt_number": bio.get("shirt_number") or bio.get("number"),
+                "nationality": str(bio.get("nationality") or bio.get("nationality_code") or ""),
+                "market_value_eur": bio.get("market_value_eur"),
+                "contract_until": bio.get("contract_until") or bio.get("contract_expires"),
+                "team_id": tid,
+                "team_name": str(cur_team.get("name") or bio.get("team_name") or ""),
+                "team_logo": bzzoiro_img_url("team", tid),
+            },
+            "stats_summary": agg["totals"],
+            "match_log": agg["matches"],
+            "career": (career_raw or [])[:15],
+            "transfers": (transfers_raw or [])[:15],
+            "national_team": nat_raw,
+        }
+
+    @app.get("/api/managers/{manager_id}/profile")
+    async def api_manager_profile(
+        manager_id: int,
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            raise HTTPException(status_code=400, detail="Для профиля тренера требуется BZZOIRO_API_KEY")
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            det, career_raw = await asyncio.gather(
+                bzz.get_manager_detail(manager_id),
+                bzz.get_manager_career(manager_id, window=10),
+            )
+        if not det:
+            raise HTTPException(status_code=404, detail="Профиль тренера не найден в Bzzoiro API")
+
+        cur_t = det.get("current_team") if isinstance(det.get("current_team"), dict) else {}
+        tid = det.get("current_team_id") or cur_t.get("id")
+        return {
+            "manager": {
+                "id": manager_id,
+                "name": str(det.get("name") or f"Manager #{manager_id}"),
+                "photo": bzzoiro_img_url("manager", manager_id, transparent=False),
+                "nationality": str(det.get("nationality") or det.get("nationality_code") or ""),
+                "team_id": tid,
+                "team_name": str(cur_t.get("name") or ""),
+                "team_logo": bzzoiro_img_url("team", tid),
+                "tactical_profile": det.get("tactical_profile"),
+                "team_style": det.get("team_style"),
+                "preferred_formation": det.get("preferred_formation"),
+                "pressing_intensity": det.get("pressing_intensity"),
+                "defensive_line": det.get("defensive_line"),
+                "discipline": det.get("discipline"),
+                "matches_total": det.get("matches_total"),
+                "win_pct": det.get("win_pct"),
+                "avg_goals_scored": det.get("avg_goals_scored"),
+                "avg_goals_conceded": det.get("avg_goals_conceded"),
+                "tactical_styles": (det.get("tactical_styles") or [])[:6],
+            },
+            "career": (career_raw or [])[:12],
+        }
+
+    @app.get("/api/transfers/feed")
+    async def api_transfers_feed(
+        league_id: int | None = Query(None),
+        has_fee: bool = Query(False),
+        min_fee: int = Query(0, ge=0),
+        limit: int = Query(40, ge=10, le=80),
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            return {"transfers": []}
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            rows = await bzz.get_transfers_feed(
+                league_id=league_id,
+                has_fee=True if has_fee else None,
+                min_fee=min_fee if min_fee > 0 else None,
+                limit=limit,
+            )
+
+        out = []
+        for tr in (rows or []):
+            if not isinstance(tr, dict):
+                continue
+            p_obj = tr.get("player") if isinstance(tr.get("player"), dict) else {}
+            ft_obj = tr.get("from_team") if isinstance(tr.get("from_team"), dict) else {}
+            tt_obj = tr.get("to_team") if isinstance(tr.get("to_team"), dict) else {}
+            pid = tr.get("player_id") or p_obj.get("id")
+            fid = tr.get("from_team_id") or ft_obj.get("id")
+            tid = tr.get("to_team_id") or tt_obj.get("id")
+            out.append({
+                "date": str(tr.get("date") or tr.get("transfer_date") or "")[:10],
+                "player_id": pid,
+                "player_name": str(tr.get("player_name") or p_obj.get("name") or "Игрок"),
+                "player_photo": bzzoiro_img_url("player", pid, transparent=True, sor=True),
+                "from_team_id": fid,
+                "from_team": str(tr.get("from_team_name") or ft_obj.get("name") or "Свободный агент"),
+                "from_logo": bzzoiro_img_url("team", fid),
+                "to_team_id": tid,
+                "to_team": str(tr.get("to_team_name") or tt_obj.get("name") or "—"),
+                "to_logo": bzzoiro_img_url("team", tid),
+                "transfer_type": str(tr.get("transfer_type") or tr.get("type") or ""),
+                "fee_eur": tr.get("fee_eur") if tr.get("fee_eur") is not None else tr.get("fee"),
+            })
+        return {"count": len(out), "transfers": out}
+
+    @app.get("/api/transfers/ledger")
+    async def api_transfers_ledger(
+        league_id: int = Query(...),
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            return {"clubs": []}
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            raw = await bzz.get_transfer_ledger(league_id=league_id)
+
+        clubs_raw = []
+        if isinstance(raw, dict):
+            clubs_raw = raw.get("clubs") or raw.get("results") or raw.get("teams") or []
+        elif isinstance(raw, list):
+            clubs_raw = raw
+
+        clubs = []
+        for c in clubs_raw:
+            if not isinstance(c, dict):
+                continue
+            t_obj = c.get("team") if isinstance(c.get("team"), dict) else {}
+            tid = c.get("team_id") or t_obj.get("id")
+            clubs.append({
+                "team_id": tid,
+                "team_name": str(c.get("team_name") or t_obj.get("name") or f"Club #{tid or '?'}"),
+                "logo": bzzoiro_img_url("team", tid),
+                "gross_spend_eur": c.get("gross_spend_eur"),
+                "gross_income_eur": c.get("gross_income_eur"),
+                "net_spend_eur": c.get("net_spend_eur"),
+                "squad_size": c.get("squad_size"),
+                "turnover_pct": c.get("turnover_pct"),
+                "loan_dependency_pct": c.get("loan_dependency_pct"),
+                "incoming": c.get("incoming") or {},
+                "outgoing": c.get("outgoing") or {},
+            })
+        clubs.sort(key=lambda x: float(x.get("gross_spend_eur") or 0), reverse=True)
+        return {"league_id": league_id, "clubs": clubs}
+
     # ---------------- Screener (BIKBOT + FootyStats + 4SCORE) ----------------
     @app.get("/api/screener")
     async def api_screener(
@@ -983,6 +1345,8 @@ def create_app() -> FastAPI:
                 "away_matches_played": m.away_matches_played or 0,
                 "low_data": (m.home_matches_played or 0) < 5 or (m.away_matches_played or 0) < 5,
                 "status": m.status,
+                "home_team_id": m.home_team_id,
+                "away_team_id": m.away_team_id,
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "referee": m.referee,
@@ -1268,6 +1632,8 @@ def create_app() -> FastAPI:
                 "low_data": (m.home_matches_played or 0) < 5 or (m.away_matches_played or 0) < 5,
                 "status": m.status,
                 "referee": m.referee,
+                "home_team_id": m.home_team_id,
+                "away_team_id": m.away_team_id,
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "home_goals": m.home_goals,
@@ -1487,6 +1853,8 @@ def create_app() -> FastAPI:
                 "country": m.country,
                 "kickoff_at": pred.kickoff_at.isoformat(),
                 "kickoff_msk": to_msk_str(pred.kickoff_at, "%d.%m.%Y %H:%M"),
+                "home_team_id": m.home_team_id,
+                "away_team_id": m.away_team_id,
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "match_label": pred.match_label,

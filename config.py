@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.aitunnel.ru/v1/"
     llm_fast_model: str = "deepseek-chat"
     llm_smart_model: str = "deepseek-chat"
-    llm_max_tokens_day: int = 20000
+    llm_max_tokens_day: int = 35000
 
     # Telegram Notary
     tg_notary_enabled: bool = False

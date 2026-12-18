@@ -412,15 +412,58 @@ class BzzoiroClient:
         res = await self._get(f"/api/v2/events/{int(event_id)}/lineups/", cache_ttl=600, allow_404=True)
         return res if isinstance(res, dict) else None
 
-    async def get_ratings(self, league_id: int | None = None, team_id: int | None = None, limit: int = 500) -> list[dict]:
+    async def get_ratings(
+        self,
+        league_id: int | None = None,
+        team_id: int | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[dict]:
         res = await self._get(
             "/api/v2/ratings/",
-            params={"league_id": league_id, "team_id": team_id, "ordering": "global", "limit": min(500, limit)},
-            cache_ttl=3600,
+            params={
+                "league_id": league_id,
+                "team_id": team_id,
+                "ordering": "global",
+                "limit": min(500, limit),
+                "offset": offset if offset > 0 else None,
+            },
+            cache_ttl=7200,
         )
         if isinstance(res, dict):
             return res.get("results") or []
         return res if isinstance(res, list) else []
+
+    async def get_all_ratings(self, max_pages: int = 6) -> list[dict]:
+        """
+        Загружает полную многолетнюю базу рейтингов Bzzoiro (~1800+ клубов, ~420 000 матчей за прошлые годы)
+        с пагинацией по 500 записей и кэшированием на 2 часа.
+        """
+        cache_key = f"bzz:all_ratings_v32:p={max_pages}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+
+        all_rows: list[dict] = []
+        offset = 0
+        limit = 500
+        for _ in range(max_pages):
+            res = await self._get(
+                "/api/v2/ratings/",
+                params={"ordering": "global", "limit": limit, "offset": offset if offset > 0 else None},
+                cache_ttl=7200,
+            )
+            if not isinstance(res, dict):
+                break
+            chunk = res.get("results") or []
+            all_rows.extend(chunk)
+            if not res.get("next") or len(chunk) < limit:
+                break
+            offset += limit
+
+        if all_rows:
+            _cache_set(cache_key, all_rows, 7200)
+        return all_rows
 
     async def get_team_form(self, team_id: int, last: int = 10, league_id: int | None = None) -> dict | None:
         res = await self._get(
@@ -539,6 +582,138 @@ class BzzoiroClient:
         if isinstance(res, dict):
             return res.get("players") or res.get("player_stats") or res.get("results") or res.get("data") or []
         return res if isinstance(res, list) else []
+
+    # -------- Stage 3: Teams, Players, Managers, Transfers & Search --------
+    async def search_teams(self, name: str, limit: int = 12) -> list[dict]:
+        res = await self._get("/api/v2/teams/", params={"name": name.strip(), "limit": limit}, cache_ttl=1800)
+        return (res.get("results") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+
+    async def get_team_detail(self, team_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/teams/{int(team_id)}/", cache_ttl=86400, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_team_fixtures(
+        self,
+        team_id: int,
+        status: str | None = None,
+        league_id: int | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 25,
+    ) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/teams/{int(team_id)}/fixtures/",
+            params={
+                "status": status,
+                "league_id": league_id,
+                "date_from": date_from,
+                "date_to": date_to,
+                "limit": min(100, limit),
+            },
+            cache_ttl=3600 if status == "finished" else 300,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("fixtures") or res.get("events") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def search_players(self, name: str, limit: int = 12) -> list[dict]:
+        res = await self._get("/api/v2/players/", params={"name": name.strip(), "limit": limit}, cache_ttl=1800)
+        return (res.get("results") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+
+    async def get_player_detail(self, player_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/players/{int(player_id)}/", cache_ttl=86400, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_player_stats(self, player_id: int, limit: int = 30) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/players/{int(player_id)}/stats/",
+            params={"limit": min(60, limit)},
+            cache_ttl=1800,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("stats") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_player_career(self, player_id: int) -> list[dict]:
+        res = await self._get(f"/api/v2/players/{int(player_id)}/career/", cache_ttl=86400, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("career") or res.get("seasons") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_player_transfers(self, player_id: int) -> list[dict]:
+        res = await self._get(f"/api/v2/players/{int(player_id)}/transfers/", cache_ttl=86400, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("transfers") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_player_national_team(self, player_id: int) -> dict | list | None:
+        return await self._get(f"/api/v2/players/{int(player_id)}/national-team/", cache_ttl=86400, allow_404=True)
+
+    async def search_managers(self, name: str, limit: int = 10) -> list[dict]:
+        res = await self._get("/api/v2/managers/", params={"name": name.strip(), "limit": limit}, cache_ttl=3600)
+        return (res.get("results") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+
+    async def get_manager_detail(self, manager_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/managers/{int(manager_id)}/", cache_ttl=86400, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_manager_career(self, manager_id: int, window: int = 10) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/managers/{int(manager_id)}/career/",
+            params={"window": window},
+            cache_ttl=3600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("spells") or res.get("career") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_transfers_feed(
+        self,
+        league_id: int | None = None,
+        team_id: int | None = None,
+        has_fee: bool | None = None,
+        min_fee: int | None = None,
+        date_to: str | None = None,
+        limit: int = 40,
+    ) -> list[dict]:
+        # По документации всегда ограничиваем date_to сегодняшним днём, чтобы не попадали будущие возвраты из аренд
+        cap_date = date_to or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        params: dict[str, Any] = {
+            "league_id": league_id,
+            "team_id": team_id,
+            "date_to": cap_date,
+            "ordering": "-date",
+            "limit": min(100, limit),
+        }
+        if has_fee is True:
+            params["has_fee"] = "true"
+        if min_fee is not None and min_fee > 0:
+            params["min_fee"] = int(min_fee)
+        res = await self._get("/api/v2/transfers/", params=params, cache_ttl=1800, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("results") or res.get("transfers") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_transfer_ledger(
+        self,
+        team_id: int | None = None,
+        league_id: int | None = None,
+        date_from: str | None = None,
+    ) -> dict | list | None:
+        if not team_id and not league_id:
+            return None
+        params: dict[str, Any] = {}
+        if team_id:
+            params["team_id"] = int(team_id)
+        elif league_id:
+            params["league_id"] = int(league_id)
+        if date_from:
+            params["date_from"] = date_from
+        return await self._get("/api/v2/transfers/ledger/", params=params, cache_ttl=3600, allow_404=True)
+
 
 
 
@@ -1216,4 +1391,200 @@ def normalize_standings_payload(standings_payload: dict | None) -> dict:
         "is_grouped": False,
         "tables": [{"name": "", "rows": rows, "zones": zones}] if rows else [],
         "zones": zones,
+    }
+
+
+def build_split_from_team_fixtures(team_id: int, raw_fixtures: list[dict] | None, is_home: bool) -> dict:
+    """
+    Строит многолетнюю статистику команды (PPG, голы, ОЗ%, ТБ 2.5%, форма, серии) по её
+    завершённым матчам из /api/v2/teams/{id}/fixtures/?status=finished (включая прошлые сезоны).
+    """
+    if not raw_fixtures or not team_id:
+        return {}
+    tid = int(team_id)
+    parsed = [p for raw in raw_fixtures if (p := parse_bzzoiro_event(raw))]
+    finished = [
+        p for p in parsed
+        if p["home_goals"] is not None and p["away_goals"] is not None
+        and (p["home_team_id"] == tid or p["away_team_id"] == tid)
+    ]
+    if not finished:
+        return {}
+    # Дедупликация по external_id и сортировка от старых к новым
+    by_id: dict[int, dict] = {p["external_id"]: p for p in finished}
+    ordered = sorted(by_id.values(), key=lambda x: x["kickoff_at"])
+
+    recs_all: list[dict] = []
+    recs_h: list[dict] = []
+    recs_a: list[dict] = []
+    years: set[int] = set()
+
+    for p in ordered:
+        hg = int(p["home_goals"])
+        ag = int(p["away_goals"])
+        years.add(int(p["kickoff_at"].year))
+        if p["home_team_id"] == tid:
+            rec = {
+                "gf": hg, "ga": ag,
+                "pts": 3 if hg > ag else (1 if hg == ag else 0),
+                "res": "W" if hg > ag else ("D" if hg == ag else "L"),
+                "btts": hg >= 1 and ag >= 1,
+                "over25": (hg + ag) >= 3,
+            }
+            recs_all.append(rec)
+            recs_h.append(rec)
+        else:
+            rec = {
+                "gf": ag, "ga": hg,
+                "pts": 3 if ag > hg else (1 if ag == hg else 0),
+                "res": "W" if ag > hg else ("D" if ag == hg else "L"),
+                "btts": hg >= 1 and ag >= 1,
+                "over25": (hg + ag) >= 3,
+            }
+            recs_all.append(rec)
+            recs_a.append(rec)
+
+    def _agg(recs: list[dict]):
+        n = len(recs)
+        if n == 0:
+            return None, None, None, None, None
+        return (
+            round(sum(r["pts"] for r in recs) / n, 2),
+            round(sum(r["gf"] for r in recs) / n, 2),
+            round(sum(r["ga"] for r in recs) / n, 2),
+            round((sum(1 for r in recs if r["btts"]) / n) * 100.0, 1),
+            round((sum(1 for r in recs if r["over25"]) / n) * 100.0, 1),
+        )
+
+    ppg_all, gf_all, ga_all, btts_all, o25_all = _agg(recs_all)
+    ppg_h, gf_h, ga_h, btts_h, o25_h = _agg(recs_h)
+    ppg_a, gf_a, ga_a, btts_a, o25_a = _agg(recs_a)
+
+    f5 = [r["res"] for r in recs_all[-5:]]
+    streaks: list[str] = []
+    w_run = 0
+    for r in reversed(recs_all):
+        if r["res"] == "W":
+            w_run += 1
+        else:
+            break
+    if w_run >= 3:
+        streaks.append(f"{w_run} побед подряд")
+    l_run = 0
+    for r in reversed(recs_all):
+        if r["res"] == "L":
+            l_run += 1
+        else:
+            break
+    if l_run >= 3:
+        streaks.append(f"{l_run} пораж. подряд")
+
+    out = {
+        "matches_all": len(recs_all),
+        "ppg_all": ppg_all,
+        "gf_all": gf_all,
+        "ga_all": ga_all,
+        "btts_all": btts_all,
+        "over25_all": o25_all,
+        "form5": f5,
+        "streaks": streaks,
+        "history_years": sorted(years),
+    }
+    if is_home:
+        out.update({
+            "matches_home": len(recs_h),
+            "ppg_home": ppg_h,
+            "gf_home": gf_h,
+            "ga_home": ga_h,
+            "btts_home": btts_h,
+            "over25_home": o25_h,
+            "form_home5": [r["res"] for r in recs_h[-5:]],
+        })
+    else:
+        out.update({
+            "matches_away": len(recs_a),
+            "ppg_away": ppg_a,
+            "gf_away": gf_a,
+            "ga_away": ga_a,
+            "btts_away": btts_a,
+            "over25_away": o25_a,
+            "form_away5": [r["res"] for r in recs_a[-5:]],
+        })
+    return out
+
+
+def aggregate_player_match_log(raw_logs: list[dict] | None) -> dict:
+    """Агрегирует поматчевую статистику игрока в сводку и чистый журнал матчей с BSD Rating."""
+    played_rows: list[dict] = []
+    tot_mins = 0
+    tot_goals = 0
+    tot_assists = 0
+    tot_shots = 0
+    tot_xg = 0.0
+    tot_xa = 0.0
+    bsd_vals: list[float] = []
+    rat_vals: list[float] = []
+
+    for r in (raw_logs or []):
+        if not isinstance(r, dict):
+            continue
+        mins = _to_int(r.get("minutes_played") if r.get("minutes_played") is not None else r.get("minutes")) or 0
+        if mins <= 0:
+            continue
+        g = _to_int(r.get("goals")) or 0
+        a = _to_int(r.get("assists") or r.get("goal_assist")) or 0
+        sh = _to_int(r.get("total_shots") or r.get("shots")) or 0
+        xg = _to_float(r.get("expected_goals") or r.get("xg")) or 0.0
+        xa = _to_float(r.get("expected_assists") or r.get("xa")) or 0.0
+        bsd = _to_float(r.get("bsd_rating"))
+        rat = _to_float(r.get("rating"))
+
+        tot_mins += mins
+        tot_goals += g
+        tot_assists += a
+        tot_shots += sh
+        tot_xg += xg
+        tot_xa += xa
+        if bsd is not None:
+            bsd_vals.append(bsd)
+        if rat is not None:
+            rat_vals.append(rat)
+
+        ev = r.get("event") if isinstance(r.get("event"), dict) else {}
+        ev_id = _to_int(r.get("event_id") or ev.get("id"))
+        dt_str = str(r.get("event_date") or ev.get("event_date") or r.get("date") or "")[:10]
+        match_lbl = str(
+            r.get("match_label")
+            or (f"{ev.get('home_team', '')} — {ev.get('away_team', '')}" if ev.get("home_team") else "")
+            or r.get("opponent")
+            or f"Матч #{ev_id or '?'}"
+        )
+        played_rows.append({
+            "event_id": ev_id,
+            "date": dt_str,
+            "match_label": match_lbl,
+            "minutes": mins,
+            "goals": g,
+            "assists": a,
+            "shots": sh,
+            "xg": round(xg, 2),
+            "xa": round(xa, 2),
+            "bsd_rating": round(bsd, 2) if bsd is not None else None,
+            "rating": round(rat, 2) if rat is not None else None,
+            "breakdown": r.get("bsd_rating_breakdown") if isinstance(r.get("bsd_rating_breakdown"), dict) else None,
+        })
+
+    return {
+        "totals": {
+            "matches": len(played_rows),
+            "minutes": tot_mins,
+            "goals": tot_goals,
+            "assists": tot_assists,
+            "shots": tot_shots,
+            "xg": round(tot_xg, 2),
+            "xa": round(tot_xa, 2),
+            "avg_bsd_rating": round(sum(bsd_vals) / len(bsd_vals), 2) if bsd_vals else None,
+            "avg_rating": round(sum(rat_vals) / len(rat_vals), 2) if rat_vals else None,
+        },
+        "matches": played_rows[:20],
     }

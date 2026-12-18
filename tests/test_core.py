@@ -444,7 +444,40 @@ def test_bzzoiro_stage2_match_center_and_standings() -> None:
     assert tf[18]["ppg_all"] == 2.4 and tf[18]["form5"] == ["W", "W", "D", "W", "W"]
 
 
+
+
+def test_stage3_multiyear_fixtures_and_player_log() -> None:
+    from collectors.bzzoiro import aggregate_player_match_log, build_split_from_team_fixtures
+
+    # 1) Multi-year finished fixtures fallback across 2024-2026
+    fixtures = [
+        {"id": 1001, "league_id": 10, "home_team_id": 176, "home_team": "Sparta Rotterdam", "away_team_id": 170, "away_team": "Fortuna", "event_date": "2024-11-01T18:00:00Z", "status": "finished", "home_score": 2, "away_score": 1},
+        {"id": 1002, "league_id": 10, "home_team_id": 180, "home_team": "AZ", "away_team_id": 176, "away_team": "Sparta Rotterdam", "event_date": "2025-04-12T18:00:00Z", "status": "finished", "home_score": 1, "away_score": 1},
+        {"id": 1003, "league_id": 10, "home_team_id": 176, "home_team": "Sparta Rotterdam", "away_team_id": 171, "away_team": "NEC", "event_date": "2025-09-20T18:00:00Z", "status": "finished", "home_score": 3, "away_score": 0},
+        {"id": 1004, "league_id": 10, "home_team_id": 142, "home_team": "Utrecht", "away_team_id": 176, "away_team": "Sparta Rotterdam", "event_date": "2026-02-14T18:00:00Z", "status": "finished", "home_score": 0, "away_score": 2},
+        {"id": 1005, "league_id": 10, "home_team_id": 176, "home_team": "Sparta Rotterdam", "away_team_id": 174, "away_team": "Heerenveen", "event_date": "2026-10-03T18:00:00Z", "status": "finished", "home_score": 2, "away_score": 2},
+    ]
+    sp = build_split_from_team_fixtures(176, fixtures, is_home=False)
+    assert sp["matches_all"] == 5
+    assert sp["matches_away"] == 2
+    assert sp["ppg_all"] == 2.2
+    assert sp["history_years"] == [2024, 2025, 2026]
+    assert sp["form5"] == ["W", "D", "W", "W", "D"]
+
+    # 2) Player match-log aggregator (ignores 0-minute unused subs)
+    agg = aggregate_player_match_log([
+        {"event_id": 1, "event_date": "2026-12-01T18:00:00Z", "minutes_played": 0, "goals": 0, "bsd_rating": None},
+        {"event_id": 2, "event_date": "2026-12-05T18:00:00Z", "minutes_played": 90, "goals": 2, "assists": 1, "total_shots": 5, "expected_goals": 1.12, "bsd_rating": 8.6},
+        {"event_id": 3, "event_date": "2026-12-12T18:00:00Z", "minutes_played": 82, "goals": 0, "assists": 1, "total_shots": 3, "expected_goals": 0.48, "bsd_rating": 7.4},
+    ])
+    assert agg["totals"]["matches"] == 2
+    assert agg["totals"]["goals"] == 2 and agg["totals"]["assists"] == 2
+    assert agg["totals"]["avg_bsd_rating"] == 8.0
+    assert len(agg["matches"]) == 2
+
+
 if __name__ == "__main__":
+    test_stage3_multiyear_fixtures_and_player_log()
     test_bzzoiro_stage2_match_center_and_standings()
     test_bzzoiro_v3_pipeline_and_math()
     test_form_engine_dedupe_and_team_ids()
