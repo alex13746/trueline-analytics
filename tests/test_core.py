@@ -476,7 +476,81 @@ def test_stage3_multiyear_fixtures_and_player_log() -> None:
     assert len(agg["matches"]) == 2
 
 
+
+
+def test_russian_football_bridge_v33() -> None:
+    from collectors.ru_bridge import (
+        build_russian_standings_and_projections,
+        match_russian_team_to_bzz,
+        rank_search_teams,
+        translate_russian_query,
+    )
+
+    # 1) Cyrillic -> Latin search mapping & transliteration
+    assert translate_russian_query("Зенит") == "Zenit"
+    assert translate_russian_query("Спартак") == "Spartak Moscow"
+    assert translate_russian_query("ЦСКА") == "CSKA Moscow"
+    assert translate_russian_query("Глушенков") == "glushenkov"
+    assert translate_russian_query("Haaland") == "Haaland"
+
+    # 2) Senior club ranking (Zenit 1331 Russia > Zenit-2 8070)
+    ranked = rank_search_teams([
+        {"id": 8070, "name": "Zenit-2 St. Petersburg", "country": ""},
+        {"id": 8072, "name": "Zenit St. Petersburg U20", "country": ""},
+        {"id": 1331, "name": "Zenit St. Petersburg", "country": "Russia"},
+    ], prefer_russia=True)
+    assert ranked[0]["id"] == 1331
+
+    # 3) SStats <-> Bzzoiro Russian club matching
+    bzz_ru = [
+        {"id": 8070, "name": "Zenit-2 St. Petersburg"},
+        {"id": 1331, "name": "Zenit St. Petersburg"},
+        {"id": 1329, "name": "CSKA Moscow"},
+        {"id": 2385, "name": "Dynamo Moscow"},
+        {"id": 2335, "name": "Dinamo Makhachkala"},
+        {"id": 2344, "name": "Akron Togliatti"},
+    ]
+    assert match_russian_team_to_bzz("Zenit", bzz_ru) == 1331
+    assert match_russian_team_to_bzz("PFC CSKA Moscow", bzz_ru) == 1329
+    assert match_russian_team_to_bzz("Dinamo Makhachkala", bzz_ru) == 2335
+    assert match_russian_team_to_bzz("Akron", bzz_ru) == 2344
+
+    # 4) RPL Standings & Monte Carlo Projections
+    clubs = ["Zenit", "Krasnodar", "Spartak Moscow", "CSKA Moscow", "Dynamo Moscow", "Lokomotiv Moscow"]
+    fin_games = []
+    gid = 1
+    for i, h in enumerate(clubs):
+        for j, a in enumerate(clubs):
+            if i != j and (i + j) % 2 == 0:
+                hg = 2 if i < j else 1
+                ag = 0 if i < j else 1
+                fin_games.append({
+                    "external_id": gid,
+                    "kickoff_at": f"2026-09-{(gid % 25) + 1:02d}T16:00:00Z",
+                    "home_team_id": i + 1, "home_team": h,
+                    "away_team_id": j + 1, "away_team": a,
+                    "home_goals": hg, "away_goals": ag,
+                    "home_glicko": 1700 - i * 30, "away_glicko": 1700 - j * 30,
+                })
+                gid += 1
+
+    st, proj, s_lbl = build_russian_standings_and_projections(
+        league_id=235,
+        finished_games=fin_games,
+        upcoming_games=[],
+        bzz_ru_teams=bzz_ru,
+        img_url_fn=lambda t, tid: f"https://img/{t}/{tid}/" if tid else None,
+        n_sims=300,
+    )
+    assert s_lbl == "2026/27"
+    assert len(st["tables"][0]["rows"]) == 6
+    assert st["tables"][0]["rows"][0]["team_name"] == "Zenit"
+    assert st["tables"][0]["rows"][0]["team_id"] == 1331
+    assert proj is not None and proj["available"] is True and len(proj["teams"]) == 6
+
+
 if __name__ == "__main__":
+    test_russian_football_bridge_v33()
     test_stage3_multiyear_fixtures_and_player_log()
     test_bzzoiro_stage2_match_center_and_standings()
     test_bzzoiro_v3_pipeline_and_math()

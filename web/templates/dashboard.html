@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Stats v3.2 — Футбольная аналитика</title>
+  <title>TrueLine Stats v3.3 — Футбольная аналитика</title>
   <style>
     :root {
       --bg:#f2f4f7;
@@ -501,12 +501,12 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
-      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.2</span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.3</span>
       <span id="hdr-mode" class="hdr-pill green">...</span>
       <span id="hdr-provider" class="hdr-pill">API: ...</span>
     </div>
     <div class="search-wrap">
-      <input id="global-search-input" class="search-input" type="search" placeholder="Поиск: клуб, игрок или тренер..." oninput="onGlobalSearchInput(this.value)" onfocus="if(this.value.trim().length>=2) document.getElementById('global-search-drop').classList.remove('hidden')" />
+      <input id="global-search-input" class="search-input" type="search" placeholder="Поиск (RU/EN): Зенит, Спартак, Haaland..." oninput="onGlobalSearchInput(this.value)" onfocus="if(this.value.trim().length>=2) document.getElementById('global-search-drop').classList.remove('hidden')" />
       <div id="global-search-drop" class="search-drop hidden"></div>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -574,6 +574,7 @@
           <label class="f">Лиги <button type="button" class="tip-btn" data-tip="league_group">?</button>
             <select id="f-league-group" onchange="loadScreener()">
               <option value="top" selected>Топ-лиги Европы и РФ</option>
+              <option value="ru">🇷🇺 Российский футбол (РПЛ / ФНЛ / Кубок)</option>
               <option value="verified">Только проверенные (для прогнозов)</option>
               <option value="all">Все лиги мира</option>
             </select>
@@ -615,6 +616,7 @@
         </div>
       </div>
 
+      <div id="ru-winter-banner" class="warn-banner hidden">❄️ <b>В чемпионате России зимняя пауза</b> — автоматически показаны ближайшие запланированные весенние туры. Полная таблица, 2 000 симуляций сезона и составы клубов доступны во вкладке <b>«Турниры и лиги» → 🇷🇺 РПЛ</b>.</div>
       <div class="card" style="padding:0;overflow:hidden;">
         <div class="card-hdr" style="padding:14px 18px 10px;margin:0;">
           <div>
@@ -1443,7 +1445,7 @@
                     const liveBadge = r.live ? ' <span class="badge err" style="font-size:10px;padding:1px 5px;">LIVE</span>' : '';
                     return `<tr>
                       <td class="pos-cell ${zCls} mono">${r.position}</td>
-                      <td><span class="team-line">${crestImg(r.logo)}<b class="entity-link" onclick="openTeamProfile(${r.team_id})">${r.team_name}</b>${liveBadge}</span></td>
+                      <td><span class="team-line">${crestImg(r.logo)}<b class="entity-link" onclick="if(${r.team_id || 0}) openTeamProfile(${r.team_id || 0})">${r.team_name}</b>${liveBadge}</span></td>
                       <td class="mono">${r.played}</td>
                       <td class="mono">${r.won}</td>
                       <td class="mono">${r.drawn}</td>
@@ -1480,7 +1482,7 @@
               <tbody>
                 ${pr.teams.map(t=>`<tr>
                   <td class="mono" style="font-weight:800;">${t.exp_position}</td>
-                  <td><span class="team-line">${crestImg(t.logo)}<b class="entity-link" onclick="openTeamProfile(${t.team_id})">${t.team_name}</b></span></td>
+                  <td><span class="team-line">${crestImg(t.logo)}<b class="entity-link" onclick="if(${t.team_id || 0}) openTeamProfile(${t.team_id || 0})">${t.team_name}</b></span></td>
                   <td class="mono">${t.points} <span style="color:var(--muted);font-size:11px;">(${t.played} игр)</span></td>
                   <td class="mono" style="font-weight:800;color:var(--blue-txt);">${t.exp_points}</td>
                   <td style="min-width:110px;">
@@ -1560,7 +1562,7 @@
       } else if(st === 'fixtures'){
         const renderEvList = (arr, isRes) => {
           if(!arr || !arr.length) return '<div style="color:var(--muted);font-size:13px;padding:12px 0;">Нет матчей</div>';
-          return arr.map(e=>`<div class="live-item clickable" style="margin-bottom:8px;" onclick="openMatchModal(${e.match_id || 'null'}, ${e.bzz_event_id || 'null'})">
+          return arr.map(e=>`<div class="live-item clickable" style="margin-bottom:8px;" onclick="if(${e.match_id || e.bzz_event_id || 0}) openMatchModal(${e.match_id || 'null'}, ${e.bzz_event_id || 'null'})">
             <div class="live-meta"><span>${e.round || 'Матч'}</span><span class="mono">${e.kickoff_msk} МСК</span></div>
             <div class="live-row"><span class="team-line">${crestImg(e.home_logo)}<b>${e.home_team}</b></span><span class="live-sc">${isRes && e.home_goals!==null ? e.home_goals : ''}</span></div>
             <div class="live-row"><span class="team-line">${crestImg(e.away_logo)}<span>${e.away_team}</span></span><span class="live-sc">${isRes && e.away_goals!==null ? e.away_goals : ''}</span></div>
@@ -1661,6 +1663,8 @@
       const data = await api(`/api/screener?hours=${hours}&league_group=${lgGroup}&preset=${preset}&split_mode=${split}&min_ev=${ev}&league=${league}`);
       if(!data) return;
 
+      const wb = document.getElementById('ru-winter-banner');
+      if(wb) wb.classList.toggle('hidden', !data.winter_break_extended);
       const list = data.matches || [];
       document.getElementById('screener-cnt').textContent = `${list.length} матчей`;
       document.getElementById('kpi-total-matches').textContent = list.length;
@@ -2311,8 +2315,10 @@
       const scoreBadge = ((m.status === 'FINISHED' || m.status === 'LIVE') && m.home_goals !== null)
         ? ` <span class="badge ${m.status==='LIVE'?'err':'ok'}" style="font-size:14px;">${m.home_goals}:${m.away_goals}${m.status==='LIVE'?' LIVE':''}</span>`
         : '';
-      const hClick = (m.provider==='bzzoiro' && m.home_team_id) ? `class="entity-link" onclick="openTeamProfile(${m.home_team_id})"` : '';
-      const aClick = (m.provider==='bzzoiro' && m.away_team_id) ? `class="entity-link" onclick="openTeamProfile(${m.away_team_id})"` : '';
+      const hBzzId = m.bzz_home_team_id || (m.provider==='bzzoiro' ? m.home_team_id : null);
+      const aBzzId = m.bzz_away_team_id || (m.provider==='bzzoiro' ? m.away_team_id : null);
+      const hClick = hBzzId ? `class="entity-link" onclick="openTeamProfile(${hBzzId})"` : '';
+      const aClick = aBzzId ? `class="entity-link" onclick="openTeamProfile(${aBzzId})"` : '';
       document.getElementById('mm-title').innerHTML = `<span class="team-line">${crestImg(logos.home, 'crest-lg')}<span ${hClick}>${m.home_team}</span> — <span ${aClick}>${m.away_team}</span>${crestImg(logos.away, 'crest-lg')}${scoreBadge}</span>`;
       const ratLbl = m.provider === 'bzzoiro' ? 'Глобальный Elo' : 'Glicko-2';
       document.getElementById('mm-sub').innerHTML = `${crestImg(logos.league)}${m.league} (${m.country}) · Старт: <b>${m.kickoff_msk}</b> · Судья: ${m.referee || 'не указан'} · ${ratLbl} <button type="button" class="tip-btn" data-tip="glicko">?</button>: <b>${m.home_glicko ? Math.round(m.home_glicko) : '—'}</b> vs <b>${m.away_glicko ? Math.round(m.away_glicko) : '—'}</b>`;
@@ -2627,7 +2633,7 @@
       btn.disabled = true; btn.textContent = 'Синхронизация...';
       try {
         const res = await api('/api/admin/sync-now', {method:'POST'});
-        if(res){ const mm = res.matches || {}; const oo = res.odds || {}; alert(`Готово (${mm.provider || 'ok'})! Матчей: ${mm.synced_matches ?? 0} | Рейтингов клубов: ${mm.ratings_loaded ?? mm.recent_finished_loaded ?? 0} | Догружено истории команд: ${mm.history_backfilled_teams ?? 0} | Полные данные: ${mm.full_data_both_teams ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`); loadLive(); }
+        if(res){ const mm = res.matches || {}; const oo = res.odds || {}; alert(`Готово (${mm.provider || 'ok'})! Матчей: ${mm.synced_matches ?? 0} | Рейтингов клубов: ${mm.ratings_loaded ?? mm.recent_finished_loaded ?? 0} | РФ матчей: ${mm.ru_synced_matches ?? 0} | Догружено истории команд: ${mm.history_backfilled_teams ?? 0} | Полные данные: ${mm.full_data_both_teams ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`); loadLive(); }
       } finally {
         btn.disabled = false; btn.textContent = 'Синхронизировать данные сейчас';
       }
@@ -2707,8 +2713,9 @@
         const data = await api('/api/leagues/list');
         if(data && data.top_leagues){
           const sel = document.getElementById('tr-league');
-          sel.innerHTML = '<option value="">Все лиги мира</option>' +
-            data.top_leagues.map(lg=>`<option value="${lg.id}">${lg.country ? lg.country + ' • ' : ''}${lg.name}</option>`).join('');
+          const bzzOnly = (data.top_leagues || []).filter(lg => Number(lg.id) > 0);
+          sel.innerHTML = '<option value="">Все лиги мира</option><option value="RU">🇷🇺 Российские клубы (РПЛ)</option>' +
+            bzzOnly.map(lg=>`<option value="${lg.id}">${lg.country ? lg.country + ' • ' : ''}${lg.name}</option>`).join('');
         }
       }
       loadTransfersTab();
@@ -2734,7 +2741,8 @@
       if(transfersMode === 'feed'){
         const hasFee = document.getElementById('tr-has-fee').value;
         const qs = new URLSearchParams({has_fee: hasFee, limit: '45'});
-        if(lid) qs.set('league_id', lid);
+        if(lid === 'RU') qs.set('country_ru', 'true');
+        else if(lid) qs.set('league_id', lid);
         const data = await api('/api/transfers/feed?' + qs.toString());
         if(!data) return;
         const rows = data.transfers || [];
@@ -2760,8 +2768,8 @@
           </tbody>
         </table></div></div>`;
       } else {
-        if(!lid){
-          body.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:24px;">Выберите конкретную лигу в фильтре выше, чтобы увидеть финансовый баланс её клубов.</div>';
+        if(!lid || lid === 'RU'){
+          body.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:24px;">Для просмотра сводного баланса лиги выберите европейский чемпионат выше. Баланс конкретного российского клуба (Зенит, Спартак, ЦСКА и др.) доступен прямо в его профиле — кликните по клубу в «Ленте трансферов», «Таблице РПЛ» или через поиск в шапке.</div>';
           return;
         }
         const data = await api(`/api/transfers/ledger?league_id=${lid}`);

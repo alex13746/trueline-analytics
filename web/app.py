@@ -11,7 +11,7 @@ import aiohttp
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import desc, select
+from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
@@ -27,7 +27,14 @@ from collectors.bzzoiro import (
     parse_bzzoiro_event_odds_payload,
 )
 from collectors.sports_news import SportsNewsCollector, find_match_news
-from collectors.sstats import SStatsClient
+from collectors.ru_bridge import (
+    build_russian_standings_and_projections,
+    has_cyrillic,
+    match_russian_team_to_bzz,
+    rank_search_teams,
+    translate_russian_query,
+)
+from collectors.sstats import SStatsClient, parse_sstats_game
 from config import settings
 from core.ai_scout import AIScout
 from core.auth import (
@@ -104,7 +111,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.2.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.3.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -345,7 +352,22 @@ def create_app() -> FastAPI:
             if lg.get("id") and not lg.get("is_women")
         ]
         all_formatted.sort(key=lambda x: (x["country"], x["name"]))
-        return {"provider": "bzzoiro", "top_leagues": top_leagues, "all_leagues": all_formatted[:300]}
+        # Добавляем российские турниры (гибрид SStats + Bzzoiro эмблемы/профили, виртуальные отрицательные ID)
+        async with aiohttp.ClientSession() as http_ru:
+            ru_lgs = await SStatsClient(http_ru).resolve_russian_leagues()
+        ru_pills = [
+            {
+                "id": -int(rl["id"]),
+                "name": f"🇷🇺 {rl['name']}",
+                "country": "Russia",
+                "logo": None,
+                "is_russian": True,
+            }
+            for rl in ru_lgs
+        ]
+        # Ставим РПЛ сразу в начало после АПЛ/Ла Лиги/Серии А или прямо первой кнопкой
+        top_leagues_full = ru_pills + top_leagues
+        return {"provider": "bzzoiro", "top_leagues": top_leagues_full, "all_leagues": all_formatted[:300]}
 
     @app.get("/api/leagues/{league_id}/top/{stat}")
     async def api_league_top_stat(
@@ -387,6 +409,77 @@ def create_app() -> FastAPI:
         _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
+        # Виртуальные отрицательные ID — российские турниры (гибрид SStats.net + Bzzoiro клубы/эмблемы)
+        if league_id < 0:
+            sstats_lid = abs(int(league_id))
+            async with aiohttp.ClientSession() as http:
+                ss = SStatsClient(http)
+                bzz = BzzoiroClient(http)
+                ru_lgs, bundle, bzz_ru_teams = await asyncio.gather(
+                    ss.resolve_russian_leagues(),
+                    ss.fetch_russian_league_bundle(sstats_lid, days_back=240, days_ahead=150),
+                    bzz.get_russian_teams() if settings.bzzoiro_api_key.strip() else asyncio.sleep(0, result=[]),
+                )
+            fin_raw, up_raw = bundle
+            fin_parsed = [p for r in fin_raw if (p := parse_sstats_game(r))]
+            up_parsed = [p for r in up_raw if (p := parse_sstats_game(r))]
+
+            standings_norm, proj_norm, season_lbl = build_russian_standings_and_projections(
+                league_id=sstats_lid,
+                finished_games=fin_parsed,
+                upcoming_games=up_parsed,
+                bzz_ru_teams=bzz_ru_teams or [],
+                img_url_fn=bzzoiro_img_url,
+                n_sims=2000,
+            )
+
+            lg_meta = next((x for x in ru_lgs if int(x["id"]) == sstats_lid), {"name": f"Россия #{sstats_lid}", "country": "Russia"})
+            ext_ids = [p["external_id"] for p in (up_parsed + fin_parsed)]
+            local_map: dict[int, int] = {}
+            if ext_ids:
+                m_res = await db.execute(select(Match.id, Match.external_id).where(Match.external_id.in_(ext_ids)))
+                local_map = {ext: mid for mid, ext in m_res.all()}
+
+            def _fmt_ru_ev(pe: dict) -> dict:
+                bh = match_russian_team_to_bzz(pe["home_team"], bzz_ru_teams or [])
+                ba = match_russian_team_to_bzz(pe["away_team"], bzz_ru_teams or [])
+                return {
+                    "bzz_event_id": None,
+                    "match_id": local_map.get(pe["external_id"]),
+                    "kickoff_msk": to_msk_str(pe["kickoff_at"], "%d.%m.%Y %H:%M"),
+                    "status": pe["status"],
+                    "round": "",
+                    "home_team": pe["home_team"],
+                    "away_team": pe["away_team"],
+                    "home_logo": bzzoiro_img_url("team", bh),
+                    "away_logo": bzzoiro_img_url("team", ba),
+                    "home_goals": pe["home_goals"],
+                    "away_goals": pe["away_goals"],
+                }
+
+            return {
+                "league": {
+                    "id": league_id,
+                    "name": f"🇷🇺 {lg_meta['name']}",
+                    "country": "Russia (SStats + Bzzoiro)",
+                    "logo": None,
+                    "is_russian": True,
+                },
+                "season": {
+                    "id": sstats_lid,
+                    "name": f"Сезон {season_lbl}",
+                    "year": 2026,
+                    "stages": [],
+                },
+                "standings": standings_norm,
+                "projections": proj_norm,
+                "top_stat": top_stat,
+                "top_players": [],
+                "best_xi": None,
+                "upcoming": [_fmt_ru_ev(p) for p in up_parsed[:24]],
+                "recent_results": [_fmt_ru_ev(p) for p in reversed(fin_parsed[-24:])],
+            }
+
         if not settings.bzzoiro_api_key.strip():
             raise HTTPException(status_code=400, detail="Для раздела «Турниры и лиги» нужен BZZOIRO_API_KEY")
 
@@ -864,12 +957,15 @@ def create_app() -> FastAPI:
         if len(query_str) < 2 or not settings.bzzoiro_api_key.strip():
             return {"query": query_str, "teams": [], "players": [], "managers": []}
 
+        is_ru_query = has_cyrillic(query_str)
+        api_q = translate_russian_query(query_str)
+
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
             teams_raw, players_raw, managers_raw = await asyncio.gather(
-                bzz.search_teams(query_str, limit=8),
-                bzz.search_players(query_str, limit=10),
-                bzz.search_managers(query_str, limit=6),
+                bzz.search_teams(api_q, limit=15),
+                bzz.search_players(api_q, limit=10),
+                bzz.search_managers(api_q, limit=6),
             )
 
         teams = [
@@ -882,6 +978,7 @@ def create_app() -> FastAPI:
             for t in (teams_raw or [])
             if isinstance(t, dict) and t.get("id")
         ]
+        teams = rank_search_teams(teams, prefer_russia=is_ru_query)[:8]
         players = [
             {
                 "id": int(p["id"]),
@@ -1132,6 +1229,7 @@ def create_app() -> FastAPI:
     @app.get("/api/transfers/feed")
     async def api_transfers_feed(
         league_id: int | None = Query(None),
+        country_ru: bool = Query(False),
         has_fee: bool = Query(False),
         min_fee: int = Query(0, ge=0),
         limit: int = Query(40, ge=10, le=80),
@@ -1142,12 +1240,50 @@ def create_app() -> FastAPI:
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
-            rows = await bzz.get_transfers_feed(
-                league_id=league_id,
-                has_fee=True if has_fee else None,
-                min_fee=min_fee if min_fee > 0 else None,
-                limit=limit,
-            )
+            if country_ru:
+                ru_teams = await bzz.get_russian_teams()
+                key_clubs = [
+                    "Zenit", "Spartak Moscow", "CSKA Moscow", "Krasnodar",
+                    "Dynamo Moscow", "Lokomotiv Moscow", "Rostov", "Rubin Kazan",
+                    "Akhmat Grozny", "Krylya Sovetov", "Baltika", "Akron",
+                ]
+                ru_ids: list[int] = []
+                for kc in key_clubs:
+                    bid = match_russian_team_to_bzz(kc, ru_teams)
+                    if bid and bid not in ru_ids:
+                        ru_ids.append(bid)
+                chunks = await asyncio.gather(*[
+                    bzz.get_transfers_feed(
+                        team_id=tid,
+                        has_fee=True if has_fee else None,
+                        min_fee=min_fee if min_fee > 0 else None,
+                        limit=12,
+                    )
+                    for tid in ru_ids[:10]
+                ])
+                seen_tr: set[tuple] = set()
+                rows = []
+                for ch in chunks:
+                    for tr in (ch or []):
+                        if not isinstance(tr, dict):
+                            continue
+                        sig = (
+                            tr.get("id")
+                            or (tr.get("player_id"), str(tr.get("date") or "")[:10], tr.get("to_team_id"))
+                        )
+                        if sig in seen_tr:
+                            continue
+                        seen_tr.add(sig)
+                        rows.append(tr)
+                rows.sort(key=lambda x: str(x.get("date") or x.get("transfer_date") or ""), reverse=True)
+                rows = rows[:limit]
+            else:
+                rows = await bzz.get_transfers_feed(
+                    league_id=league_id,
+                    has_fee=True if has_fee else None,
+                    min_fee=min_fee if min_fee > 0 else None,
+                    limit=limit,
+                )
 
         out = []
         for tr in (rows or []):
@@ -1239,29 +1375,55 @@ def create_app() -> FastAPI:
             if chk.scalar_one_or_none() is None:
                 prov_to_use = "sstats"
 
-        q = select(Match).where(
-            Match.provider == prov_to_use,
-            Match.kickoff_at >= now - timedelta(hours=2),
-            Match.kickoff_at <= end_dt,
-        )
-
         cfg = settings.load_leagues_config()
         lg_grp = (league_group or "top").strip().lower()
-        if lg_grp in ("top", "verified"):
+        winter_break_extended = False
+
+        if lg_grp == "ru":
+            # Для РФ сначала смотрим выбранное окно; если зимняя пауза (0 матчей), расширяем до 150 дней вперёд
+            q_near = select(Match.id).where(
+                Match.provider == "sstats_ru",
+                Match.kickoff_at >= now - timedelta(hours=2),
+                Match.kickoff_at <= end_dt,
+            ).limit(1)
+            if (await db.execute(q_near)).scalar_one_or_none() is None:
+                end_dt = now + timedelta(days=150)
+                winter_break_extended = True
+            q = select(Match).where(
+                Match.provider == "sstats_ru",
+                Match.kickoff_at >= now - timedelta(hours=2),
+                Match.kickoff_at <= end_dt,
+            )
+        elif lg_grp in ("top", "verified"):
             if prov_to_use == "bzzoiro":
                 async with aiohttp.ClientSession() as http:
                     bzz = BzzoiroClient(http)
                     resolved = await bzz.resolve_top_leagues(cfg)
                 ids_filter = resolved.get("verified_ids") if lg_grp == "verified" else resolved.get("top_ids")
-                if ids_filter:
-                    q = q.where(Match.league_id.in_(ids_filter))
+                bzz_cond = and_(Match.provider == "bzzoiro", Match.league_id.in_(ids_filter)) if ids_filter else (Match.provider == "bzzoiro")
+                q = select(Match).where(
+                    or_(bzz_cond, Match.provider == "sstats_ru"),
+                    Match.kickoff_at >= now - timedelta(hours=2),
+                    Match.kickoff_at <= end_dt,
+                )
             else:
+                q = select(Match).where(
+                    Match.provider.in_(["sstats", "sstats_ru"]),
+                    Match.kickoff_at >= now - timedelta(hours=2),
+                    Match.kickoff_at <= end_dt,
+                )
                 if lg_grp == "top":
                     top_ids = [int(x) for x in (cfg.get("top_leagues_ids") or [39, 140, 135, 78, 61, 2, 3, 235, 88, 94, 40])]
                     q = q.where(Match.league_id.in_(top_ids))
                 else:
                     ver_ids = [int(x) for x in (cfg.get("shadow_verified_league_ids") or [39, 135, 140, 61, 2, 3, 88, 94, 40, 235])]
                     q = q.where(Match.league_id.in_(ver_ids))
+        else:
+            q = select(Match).where(
+                Match.provider.in_([prov_to_use, "sstats_ru"]),
+                Match.kickoff_at >= now - timedelta(hours=2),
+                Match.kickoff_at <= end_dt,
+            )
 
         if league.strip():
             q = q.where(Match.league_name.ilike(f"%{league.strip()}%"))
@@ -1347,6 +1509,10 @@ def create_app() -> FastAPI:
                 "status": m.status,
                 "home_team_id": m.home_team_id,
                 "away_team_id": m.away_team_id,
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "referee": m.referee,
@@ -1379,7 +1545,7 @@ def create_app() -> FastAPI:
                 "injuries_count": len(json.loads(m.injuries_json or "[]")),
             })
 
-        return {"count": len(rows), "matches": rows}
+        return {"count": len(rows), "winter_break_extended": winter_break_extended, "matches": rows}
 
     # ---------------- Match Deep Dive Card + Odds Movement Graph + On-Demand AI ----------------
     @app.get("/api/matches/{match_id}")
@@ -1618,6 +1784,10 @@ def create_app() -> FastAPI:
                 "logos": logos_obj,
                 "home_team_id": m.home_team_id,
                 "away_team_id": m.away_team_id,
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
                 "home_logo": (model_data.get("logos") or {}).get("home") or (bzzoiro_img_url("team", m.home_team_id) if m.provider == "bzzoiro" else None),
                 "away_logo": (model_data.get("logos") or {}).get("away") or (bzzoiro_img_url("team", m.away_team_id) if m.provider == "bzzoiro" else None),
                 "league_logo": (model_data.get("logos") or {}).get("league") or (bzzoiro_img_url("league", m.league_id) if m.provider == "bzzoiro" else None),
@@ -1634,6 +1804,10 @@ def create_app() -> FastAPI:
                 "referee": m.referee,
                 "home_team_id": m.home_team_id,
                 "away_team_id": m.away_team_id,
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "home_goals": m.home_goals,
@@ -1855,6 +2029,10 @@ def create_app() -> FastAPI:
                 "kickoff_msk": to_msk_str(pred.kickoff_at, "%d.%m.%Y %H:%M"),
                 "home_team_id": m.home_team_id,
                 "away_team_id": m.away_team_id,
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
+                "bzz_home_team_id": model_data.get("bzz_home_team_id") or (m.home_team_id if m.provider == "bzzoiro" else None),
+                "bzz_away_team_id": model_data.get("bzz_away_team_id") or (m.away_team_id if m.provider == "bzzoiro" else None),
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "match_label": pred.match_label,

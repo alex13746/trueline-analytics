@@ -16,6 +16,7 @@ from collectors.bzzoiro import (
     parse_bzzoiro_form_to_split,
     parse_standings_to_team_form,
 )
+from collectors.ru_bridge import match_russian_team_to_bzz
 from collectors.sports_news import find_match_news, sync_sports_news_to_db
 from collectors.sstats import SStatsClient, parse_sstats_game
 from config import settings
@@ -113,7 +114,10 @@ class AnalyticsPipeline:
 
     async def sync_odds_and_generate_predictions(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
         if settings.active_provider() == "bzzoiro":
-            return await self._sync_odds_and_predictions_bzzoiro(db, max_ext_odds_calls=max_ext_odds_calls)
+            r_bzz = await self._sync_odds_and_predictions_bzzoiro(db, max_ext_odds_calls=max_ext_odds_calls)
+            r_ru = await self._sync_odds_and_predictions_sstats(db, max_ext_odds_calls=3, only_ru=True)
+            r_bzz["ru_predictions_created"] = r_ru.get("predictions_created", 0)
+            return r_bzz
         return await self._sync_odds_and_predictions_sstats(db, max_ext_odds_calls=max_ext_odds_calls)
 
     async def settle_finished_matches(self, db: AsyncSession) -> dict:
@@ -462,17 +466,195 @@ class AnalyticsPipeline:
             synced += 1
 
         await db.commit()
+        ru_res = await self._sync_russian_matches_hybrid(db)
         return {
             "provider": "bzzoiro",
             "top_leagues_resolved": len(top_ids),
             "ratings_loaded": len(ratings_by_team),
             "raw_received": len(raw_events),
-            "synced_matches": synced,
+            "synced_matches": synced + ru_res.get("synced_matches", 0),
+            "ru_synced_matches": ru_res.get("synced_matches", 0),
             "deep_enriched_top": enriched_deep,
             "history_backfilled_teams": history_backfilled_teams,
-            "full_data_both_teams": full_data_cnt,
+            "full_data_both_teams": full_data_cnt + ru_res.get("full_data_both_teams", 0),
             "low_data_matches": low_data_cnt,
         }
+
+    async def _sync_russian_matches_hybrid(self, db: AsyncSession) -> dict:
+        """
+        Гибридный модуль для российского футбола (РПЛ / ФНЛ / Кубок):
+        - Матчи, Glicko-2, xG, кэфы и история сезона берутся из SStats.net (т.к. в Bzzoiro нет лиг РФ).
+        - Эмблемы клубов и bzz_team_id (для профилей, составов, лазарета и трансферов) привязываются из Bzzoiro (country_code=RU).
+        """
+        try:
+            ru_leagues = await self.sstats.resolve_russian_leagues()
+            ru_league_ids = [int(x["id"]) for x in ru_leagues]
+            if not ru_league_ids:
+                return {"synced_matches": 0, "full_data_both_teams": 0}
+
+            bzz_ru_teams = await self.bzz.get_russian_teams() if settings.bzzoiro_api_key.strip() else []
+            fin_all: list[dict] = []
+            up_all: list[dict] = []
+            for lid in ru_league_ids[:3]:
+                f_raw, u_raw = await self.sstats.fetch_russian_league_bundle(lid, days_back=240, days_ahead=150)
+                fin_all.extend(p for r in f_raw if (p := parse_sstats_game(r)))
+                up_all.extend(p for r in u_raw if (p := parse_sstats_game(r)))
+
+            split_by_name, split_by_id, league_avgs = build_team_split_maps(fin_all)
+
+            synced = 0
+            full_both = 0
+            for parsed in up_all[:60]:
+                inline_odds = parsed.pop("inline_odds", {})
+                glicko_h = parsed.pop("home_glicko", None)
+                glicko_a = parsed.pop("away_glicko", None)
+                xg_h = parsed.pop("home_xg_avg", None)
+                xg_a = parsed.pop("away_xg_avg", None)
+                g_wp_h = parsed.pop("glicko_win_prob_home", None)
+                g_wp_a = parsed.pop("glicko_win_prob_away", None)
+
+                res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
+                match = res.scalar_one_or_none()
+                if not match:
+                    match = Match(**parsed, provider="sstats_ru")
+                    db.add(match)
+                    await db.flush()
+                else:
+                    match.provider = "sstats_ru"
+                    match.status = parsed["status"]
+                    match.kickoff_at = parsed["kickoff_at"]
+                    match.home_goals = parsed["home_goals"]
+                    match.away_goals = parsed["away_goals"]
+                    if parsed["referee"]:
+                        match.referee = parsed["referee"]
+
+                if glicko_h is not None:
+                    match.home_glicko = glicko_h
+                if glicko_a is not None:
+                    match.away_glicko = glicko_a
+                if xg_h is not None:
+                    match.home_xg_avg = xg_h
+                if xg_a is not None:
+                    match.away_xg_avg = xg_a
+
+                hs = split_by_id.get(int(match.home_team_id or 0)) or split_by_name.get(match.home_team.strip().lower())
+                as_ = split_by_id.get(int(match.away_team_id or 0)) or split_by_name.get(match.away_team.strip().lower())
+                if hs:
+                    match.home_ppg_all = hs.ppg_all
+                    match.home_ppg_home = hs.ppg_home
+                    match.home_btts_pct = hs.btts_pct_home if hs.btts_pct_home is not None else hs.btts_pct_all
+                    match.home_over25_pct = hs.over25_pct_home if hs.over25_pct_home is not None else hs.over25_pct_all
+                    match.home_matches_played = hs.matches_all
+                    if xg_h is None:
+                        match.home_xg_avg = hs.gf_home if hs.gf_home is not None else hs.gf_all
+                    match.home_xga_avg = hs.ga_home if hs.ga_home is not None else hs.ga_all
+                if as_:
+                    match.away_ppg_all = as_.ppg_all
+                    match.away_ppg_away = as_.ppg_away
+                    match.away_btts_pct = as_.btts_pct_away if as_.btts_pct_away is not None else as_.btts_pct_all
+                    match.away_over25_pct = as_.over25_pct_away if as_.over25_pct_away is not None else as_.over25_pct_all
+                    match.away_matches_played = as_.matches_all
+                    if xg_a is None:
+                        match.away_xg_avg = as_.gf_away if as_.gf_away is not None else as_.gf_all
+                    match.away_xga_avg = as_.ga_away if as_.ga_away is not None else as_.ga_all
+
+                if (match.home_matches_played or 0) >= 5 and (match.away_matches_played or 0) >= 5:
+                    full_both += 1
+
+                existing_model = json.loads(match.model_json or "{}")
+                merged_odds = existing_model.get("odds") or {}
+                if inline_odds.get("1X2"):
+                    merged_odds["1X2"] = inline_odds["1X2"]
+
+                lg_avg_h, lg_avg_a = league_avgs.get(int(match.league_id or 0), (1.45, 1.12))
+                lam_h, lam_a = estimate_expected_goals(
+                    home_xg=match.home_xg_avg,
+                    home_xga=match.home_xga_avg,
+                    away_xg=match.away_xg_avg,
+                    away_xga=match.away_xga_avg,
+                    home_glicko=match.home_glicko,
+                    away_glicko=match.away_glicko,
+                    league_avg_home_goals=lg_avg_h,
+                    league_avg_away_goals=lg_avg_a,
+                    home_sample_size=max(1, match.home_matches_played or 0),
+                    away_sample_size=max(1, match.away_matches_played or 0),
+                )
+                probs = compute_match_probabilities(
+                    lam_h, lam_a,
+                    glicko_win_prob_home=g_wp_h,
+                    glicko_win_prob_away=g_wp_a,
+                )
+
+                bzz_h_id = match_russian_team_to_bzz(match.home_team, bzz_ru_teams)
+                bzz_a_id = match_russian_team_to_bzz(match.away_team, bzz_ru_teams)
+
+                split_payload = {
+                    "home": {
+                        "matches_all": hs.matches_all if hs else 0,
+                        "matches_home": hs.matches_home if hs else 0,
+                        "ppg_all": hs.ppg_all if hs else None,
+                        "ppg_home": hs.ppg_home if hs else None,
+                        "gf_home": hs.gf_home if hs else None,
+                        "ga_home": hs.ga_home if hs else None,
+                        "btts_home": hs.btts_pct_home if hs else None,
+                        "over25_home": hs.over25_pct_home if hs else None,
+                        "btts_all": hs.btts_pct_all if hs else None,
+                        "over25_all": hs.over25_pct_all if hs else None,
+                        "form5": hs.form_last5 if hs else [],
+                        "form_home5": hs.form_home5 if hs else [],
+                        "streaks": hs.streaks if hs else [],
+                    },
+                    "away": {
+                        "matches_all": as_.matches_all if as_ else 0,
+                        "matches_away": as_.matches_away if as_ else 0,
+                        "ppg_all": as_.ppg_all if as_ else None,
+                        "ppg_away": as_.ppg_away if as_ else None,
+                        "gf_away": as_.gf_away if as_ else None,
+                        "ga_away": as_.ga_away if as_ else None,
+                        "btts_away": as_.btts_pct_away if as_ else None,
+                        "over25_away": as_.over25_pct_away if as_ else None,
+                        "btts_all": as_.btts_pct_all if as_ else None,
+                        "over25_all": as_.over25_pct_all if as_ else None,
+                        "form5": as_.form_last5 if as_ else [],
+                        "form_away5": as_.form_away5 if as_ else [],
+                        "streaks": as_.streaks if as_ else [],
+                    },
+                }
+
+                match.model_json = json.dumps(
+                    {
+                        "provider": "sstats_ru",
+                        "is_russian": True,
+                        "bzz_home_team_id": bzz_h_id,
+                        "bzz_away_team_id": bzz_a_id,
+                        "logos": {
+                            "home": bzzoiro_img_url("team", bzz_h_id),
+                            "away": bzzoiro_img_url("team", bzz_a_id),
+                            "league": None,
+                        },
+                        "lambda_home": probs.lambda_home,
+                        "lambda_away": probs.lambda_away,
+                        "p_home": probs.p_home,
+                        "p_draw": probs.p_draw,
+                        "p_away": probs.p_away,
+                        "p_over_25": probs.p_over_25,
+                        "p_btts_yes": probs.p_btts_yes,
+                        "top_scores": probs.top_scores,
+                        "odds": merged_odds,
+                        "glicko_win_prob_home": g_wp_h,
+                        "glicko_win_prob_away": g_wp_a,
+                        "league_avg_home_goals": lg_avg_h,
+                        "league_avg_away_goals": lg_avg_a,
+                        "splits": split_payload,
+                    },
+                    ensure_ascii=False,
+                )
+                synced += 1
+
+            await db.commit()
+            return {"synced_matches": synced, "full_data_both_teams": full_both}
+        except Exception:
+            return {"synced_matches": 0, "full_data_both_teams": 0}
 
     async def _sync_odds_and_predictions_bzzoiro(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
         now = datetime.now(timezone.utc)
@@ -940,14 +1122,15 @@ class AnalyticsPipeline:
             "skipped_by_league": skipped_by_league,
         }
 
-    async def _sync_odds_and_predictions_sstats(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
+    async def _sync_odds_and_predictions_sstats(self, db: AsyncSession, max_ext_odds_calls: int = 8, only_ru: bool = False) -> dict:
         now = datetime.now(timezone.utc)
         horizon = now + timedelta(hours=48)
 
+        prov_filter = Match.provider == "sstats_ru" if only_ru else Match.provider.in_(["sstats", "sstats_ru"])
         res = await db.execute(
             select(Match)
             .where(
-                Match.provider == "sstats",
+                prov_filter,
                 Match.status == "SCHEDULED",
                 Match.kickoff_at >= now,
                 Match.kickoff_at <= horizon,
@@ -1083,7 +1266,7 @@ class AnalyticsPipeline:
     async def _settle_finished_sstats(self, db: AsyncSession) -> dict:
         res = await db.execute(
             select(ShadowPrediction).where(
-                ShadowPrediction.provider == "sstats",
+                ShadowPrediction.provider.in_(["sstats", "sstats_ru"]),
                 ShadowPrediction.status == "PENDING",
             )
         )

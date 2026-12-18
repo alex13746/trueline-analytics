@@ -584,6 +584,30 @@ class BzzoiroClient:
         return res if isinstance(res, list) else []
 
     # -------- Stage 3: Teams, Players, Managers, Transfers & Search --------
+
+    async def get_russian_teams(self) -> list[dict]:
+        """Загружает справочник российских клубов из Bzzoiro (country_code=RU, кэш 24ч) для эмблем, составов и профилей."""
+        cache_key = "bzz:ru_teams_all"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+        all_rows: list[dict] = []
+        for offset in (0, 200):
+            res = await self._get(
+                "/api/v2/teams/",
+                params={"country_code": "RU", "limit": 200, "offset": offset if offset else None},
+                cache_ttl=86400,
+            )
+            if not isinstance(res, dict):
+                break
+            chunk = res.get("results") or []
+            all_rows.extend(chunk)
+            if not res.get("next") or len(chunk) < 200:
+                break
+        if all_rows:
+            _cache_set(cache_key, all_rows, 86400)
+        return all_rows
+
     async def search_teams(self, name: str, limit: int = 12) -> list[dict]:
         res = await self._get("/api/v2/teams/", params={"name": name.strip(), "limit": limit}, cache_ttl=1800)
         return (res.get("results") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])

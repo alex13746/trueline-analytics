@@ -364,6 +364,83 @@ class SStatsClient:
                 collected.extend(rows)
         return collected
 
+
+    async def resolve_russian_leagues(self) -> list[dict]:
+        """Возвращает список взрослых российских турниров в SStats.net (РПЛ 235 + ФНЛ/Кубок при наличии)."""
+        from collectors.bzzoiro import _cache_get, _cache_set
+
+        cache_key = "sstats:ru_leagues_v33"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+
+        # Гарантированный минимум — РПЛ (235)
+        found: dict[int, dict] = {
+            235: {"id": 235, "name": "РПЛ (Premier League)", "raw_name": "Premier League", "country": "Russia"},
+        }
+        raw_lgs = await self.get_leagues()
+        bad = ("women", "youth", "u19", "u20", "u21", "mfl", "reserve", "friendly", "amateur")
+        for lg in (raw_lgs or []):
+            if not isinstance(lg, dict):
+                continue
+            lid = _ci_get(lg, "id", "Id")
+            name = str(_ci_get(lg, "name", "Name") or "")
+            c_obj = _ci_get(lg, "country", "Country")
+            country = str(c_obj.get("name") if isinstance(c_obj, dict) else (c_obj or ""))
+            if not lid or "russ" not in country.lower():
+                continue
+            low = name.lower()
+            if any(b in low for b in bad):
+                continue
+            lid_i = int(lid)
+            if lid_i == 235 or "premier" in low:
+                found[lid_i] = {"id": lid_i, "name": "РПЛ (Premier League)", "raw_name": name, "country": "Russia"}
+            elif any(k in low for k in ("fnl", "first league", "1. division", "1st division", "первая")):
+                if "2" not in low:
+                    found[lid_i] = {"id": lid_i, "name": f"ФНЛ ({name})", "raw_name": name, "country": "Russia"}
+            elif "cup" in low and "super" not in low:
+                found[lid_i] = {"id": lid_i, "name": f"Кубок России ({name})", "raw_name": name, "country": "Russia"}
+
+        order_key = lambda x: (0 if x["id"] == 235 else (1 if "ФНЛ" in x["name"] else 2), x["id"])
+        out = sorted(found.values(), key=order_key)[:4]
+        _cache_set(cache_key, out, 86400)
+        return out
+
+    async def fetch_russian_league_bundle(
+        self,
+        league_id: int,
+        days_back: int = 230,
+        days_ahead: int = 150,
+    ) -> tuple[list[dict], list[dict]]:
+        """Загружает завершённые матчи текущего сезона и предстоящие туры российской лиги (кэш 15 мин)."""
+        from collectors.bzzoiro import _cache_get, _cache_set
+
+        cache_key = f"sstats:ru_bundle:{league_id}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+
+        now = datetime.now(timezone.utc)
+        dt_back = (now - timedelta(days=days_back)).strftime("%Y-%m-%d %H:%M:%S")
+        dt_now = now.strftime("%Y-%m-%d %H:%M:%S")
+        dt_from_up = (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
+        dt_ahead = (now + timedelta(days=days_ahead)).strftime("%Y-%m-%d %H:%M:%S")
+
+        fin_raw = await self.query_games(
+            condition=f"LeagueId = {int(league_id)} AND Date >= '{dt_back}' AND Date <= '{dt_now}' AND ScoreHomeFT >= 0",
+            order="Date ASC",
+            limit=500,
+        )
+        up_raw = await self.query_games(
+            condition=f"LeagueId = {int(league_id)} AND Date >= '{dt_from_up}' AND Date <= '{dt_ahead}'",
+            order="Date ASC",
+            limit=120,
+        )
+        res = (fin_raw, up_raw)
+        if fin_raw or up_raw:
+            _cache_set(cache_key, res, 900)
+        return res
+
     async def fetch_historical_season(
         self,
         year: int,
