@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     sstats_base_url: str = "https://api.sstats.net"
     sstats_rate_limit_per_min: int = 25
 
+    # Optional Sharp Line (The Odds API — Pinnacle Sharp vs Soft)
+    the_odds_api_key: str = ""
+    oddspapi_api_key: str = ""
+
     # Worker intervals
     sync_matches_interval_sec: int = 1800
     sync_odds_interval_sec: int = 600

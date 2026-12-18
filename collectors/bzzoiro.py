@@ -721,6 +721,55 @@ class BzzoiroClient:
             return res.get("results") or res.get("transfers") or res.get("data") or []
         return res if isinstance(res, list) else []
 
+
+
+    async def get_event_heatmaps(self, event_id: int) -> list[dict]:
+        res = await self._get(f"/api/v2/events/{int(event_id)}/heatmaps/", cache_ttl=3600, allow_404=True)
+        if isinstance(res, dict):
+            return res.get("heatmaps") or res.get("players") or res.get("results") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_event_broadcasts(self, event_id: int, country_code: str | None = "RU") -> list[dict]:
+        res = await self._get(
+            f"/api/v2/events/{int(event_id)}/broadcasts/",
+            params={"country_code": country_code} if country_code else None,
+            cache_ttl=3600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("broadcasts") or res.get("channels") or res.get("results") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_event_social(self, event_id: int, media_type: str = "video") -> list[dict]:
+        res = await self._get(
+            f"/api/v2/events/{int(event_id)}/social/",
+            params={"type": media_type},
+            cache_ttl=900,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("items") or res.get("videos") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_transfer_routes(self, team_id: int, min_moves: int = 2, limit: int = 15) -> list[dict]:
+        res = await self._get(
+            "/api/v2/transfers/routes/",
+            params={"team_id": int(team_id), "min_moves": min_moves, "limit": min(50, limit)},
+            cache_ttl=21600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("routes") or res.get("results") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_referee_detail(self, referee_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/referees/{int(referee_id)}/", cache_ttl=86400, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_venue_detail(self, venue_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/venues/{int(venue_id)}/", cache_ttl=86400 * 7, allow_404=True)
+        return res if isinstance(res, dict) else None
+
     async def get_transfer_ledger(
         self,
         team_id: int | None = None,
@@ -786,6 +835,7 @@ def parse_bzzoiro_event(raw: dict, leagues_by_id: dict[int, dict] | None = None)
 
     ref_obj = raw.get("referee")
     referee = str(ref_obj.get("name") if isinstance(ref_obj, dict) else (ref_obj or ""))
+    referee_id = _to_int(raw.get("referee_id") or (ref_obj.get("id") if isinstance(ref_obj, dict) else None))
 
     weather_raw = raw.get("weather") if isinstance(raw.get("weather"), dict) else {}
     weather_code = _to_int(weather_raw.get("code"))
@@ -836,6 +886,7 @@ def parse_bzzoiro_event(raw: dict, leagues_by_id: dict[int, dict] | None = None)
         "kickoff_at": kickoff,
         "status": status,
         "referee": referee,
+        "referee_id": referee_id,
         "home_goals": _to_int(raw.get("home_score")),
         "away_goals": _to_int(raw.get("away_score")),
         "extra_time_score": raw.get("extra_time_score"),
@@ -892,11 +943,16 @@ def parse_bzzoiro_consensus_odds_rows(rows: list[dict]) -> dict[int, dict]:
         "1x2": "1X2",
         "over_under_25": "OU_2_5",
         "btts": "BTTS",
+        "double_chance": "DC",
+        "draw_no_bet": "DNB",
+        "total_corners": "CORNERS",
     }
     sel_map = {
         "HOME": "HOME", "DRAW": "DRAW", "AWAY": "AWAY",
+        "home": "HOME", "draw": "DRAW", "away": "AWAY",
         "over": "OVER", "under": "UNDER", "OVER": "OVER", "UNDER": "UNDER",
         "yes": "YES", "no": "NO", "YES": "YES", "NO": "NO",
+        "1X": "1X", "12": "12", "X2": "X2", "1x": "1X", "x2": "X2",
     }
 
     by_event: dict[int, dict] = {}
@@ -1612,3 +1668,332 @@ def aggregate_player_match_log(raw_logs: list[dict] | None) -> dict:
         },
         "matches": played_rows[:20],
     }
+
+
+def compute_fatigue_index(
+    finished_fixtures: list[dict] | None,
+    kickoff_utc: datetime,
+    travel_distance_km: float | None = None,
+) -> dict | None:
+    """
+    Индекс усталости и плотности календаря перед матчем:
+    - days_rest: дней отдыха после последнего сыгранного матча
+    - matches_14d: количество матчей за последние 14 дней
+    - travel_km: дистанция выездного перелёта
+    - fatigue_score: 0..100 (0 — свежая, 60+ — усталость, 80+ — перегруз)
+    - xg_mult: консервативный коэффициент для ожидаемых голов (0.93..1.02)
+    """
+    if not finished_fixtures:
+        return None
+    ko = kickoff_utc if kickoff_utc.tzinfo else kickoff_utc.replace(tzinfo=timezone.utc)
+    ko = ko.astimezone(timezone.utc)
+
+    past_dates: list[datetime] = []
+    for raw in finished_fixtures:
+        dt = _parse_iso_dt(raw.get("event_date") or raw.get("kickoff_at"))
+        if dt < ko - timedelta(hours=2):
+            past_dates.append(dt)
+    if not past_dates:
+        return None
+
+    past_dates.sort(reverse=True)
+    last_dt = past_dates[0]
+    days_rest = round(max(0.0, (ko - last_dt).total_seconds() / 86400.0), 1)
+    cutoff_14 = ko - timedelta(days=14)
+    matches_14d = sum(1 for d in past_dates if d >= cutoff_14)
+    travel = round(float(travel_distance_km), 0) if travel_distance_km is not None else 0.0
+
+    score = 20
+    if days_rest <= 2.7:
+        score += 42
+    elif days_rest <= 3.7:
+        score += 24
+    elif days_rest <= 4.7:
+        score += 10
+    elif days_rest >= 7.5:
+        score -= 10
+
+    if matches_14d >= 5:
+        score += 28
+    elif matches_14d == 4:
+        score += 16
+    elif matches_14d == 3:
+        score += 6
+
+    if travel >= 2500:
+        score += 15
+    elif travel >= 1200:
+        score += 8
+
+    score = max(0, min(100, int(score)))
+    if score >= 75:
+        label = "Перегруз"
+        xg_mult = 0.935
+    elif score >= 55:
+        label = "Усталость"
+        xg_mult = 0.965
+    elif score <= 20:
+        label = "Свежая"
+        xg_mult = 1.015
+    else:
+        label = "Норма"
+        xg_mult = 1.0
+
+    return {
+        "days_rest": days_rest,
+        "matches_14d": matches_14d,
+        "travel_km": int(travel) if travel > 0 else None,
+        "score": score,
+        "label": label,
+        "xg_mult": xg_mult,
+    }
+
+
+def analyze_two_legged_tie(
+    prev_leg_raw: dict | None,
+    home_team_id: int,
+    away_team_id: int,
+) -> dict | None:
+    """
+    Анализирует контекст ответного матча двухматчевой серии (previous_leg_event_id):
+    если одна команда ведёт 3+ мяча по сумме, растёт риск ротации; если проигрывает 2+, вынуждена раскрываться.
+    """
+    if not isinstance(prev_leg_raw, dict):
+        return None
+    p = parse_bzzoiro_event(prev_leg_raw)
+    if not p or p["home_goals"] is None or p["away_goals"] is None:
+        return None
+
+    # Определяем, сколько забили нынешние хозяева и гости в первом матче
+    if p["home_team_id"] == away_team_id and p["away_team_id"] == home_team_id:
+        h_leg1 = int(p["away_goals"])
+        a_leg1 = int(p["home_goals"])
+    elif p["home_team_id"] == home_team_id and p["away_team_id"] == away_team_id:
+        h_leg1 = int(p["home_goals"])
+        a_leg1 = int(p["away_goals"])
+    else:
+        return None
+
+    agg_home_diff = h_leg1 - a_leg1  # >0 значит нынешние хозяева ведут после 1-го матча
+    home_mult = 1.0
+    away_mult = 1.0
+    note = f"Ответный матч (1-я игра: {p['home_team']} {p['home_goals']}:{p['away_goals']} {p['away_team']})"
+
+    if agg_home_diff <= -2:
+        # Хозяевам нужно отыгрывать >=2 гола -> идут вперёд, раскрывают зоны
+        home_mult = 1.07
+        away_mult = 1.06
+        note += " · Хозяева отыгрываются (+темп и открытый футбол)"
+    elif agg_home_diff >= 3:
+        # Хозяева уже решили исход (запас >=3 гола) -> риск ротации и спокойный темп
+        home_mult = 0.94
+        away_mult = 0.96
+        note += " · Комфортный запас хозяев (риск ротации)"
+    elif agg_home_diff >= 2:
+        # Гостям нужно раскрываться
+        home_mult = 1.05
+        away_mult = 1.06
+        note += " · Гости отыгрываются (открытые зоны)"
+
+    return {
+        "prev_event_id": p["bzz_event_id"],
+        "first_leg_score": f"{p['home_goals']}:{p['away_goals']}",
+        "first_leg_label": f"{p['home_team']} {p['home_goals']}:{p['away_goals']} {p['away_team']}",
+        "agg_home_diff": agg_home_diff,
+        "home_mult": home_mult,
+        "away_mult": away_mult,
+        "note": note,
+    }
+
+
+def summarize_referee_profile(ref_raw: dict | None) -> dict | None:
+    """Формирует компактный профиль судьи (жёлтые/красные/фолы/пенальти за матч и флаг строгости)."""
+    if not isinstance(ref_raw, dict):
+        return None
+    rid = _to_int(ref_raw.get("id") or ref_raw.get("referee_id"))
+    name = str(ref_raw.get("name") or "").strip()
+    if not name:
+        return None
+    avg_y = _to_float(ref_raw.get("avg_yellow_cards") or ref_raw.get("yellow_cards_per_match"))
+    avg_r = _to_float(ref_raw.get("avg_red_cards") or ref_raw.get("red_cards_per_match"))
+    avg_f = _to_float(ref_raw.get("avg_fouls") or ref_raw.get("fouls_per_match"))
+    avg_p = _to_float(ref_raw.get("avg_penalties") or ref_raw.get("penalties_per_match"))
+    matches = _to_int(ref_raw.get("matches_total") or ref_raw.get("matches")) or 0
+    is_strict = bool((avg_y is not None and avg_y >= 4.7) or (avg_r is not None and avg_r >= 0.25))
+    return {
+        "id": rid,
+        "name": name,
+        "photo": bzzoiro_img_url("referee", rid, transparent=False),
+        "nationality": str(ref_raw.get("nationality") or ref_raw.get("nationality_code") or ""),
+        "matches": matches,
+        "avg_yellow": round(avg_y, 2) if avg_y is not None else None,
+        "avg_red": round(avg_r, 2) if avg_r is not None else None,
+        "avg_fouls": round(avg_f, 1) if avg_f is not None else None,
+        "avg_penalties": round(avg_p, 2) if avg_p is not None else None,
+        "is_strict": is_strict,
+    }
+
+
+def compute_confirmed_lineup_delta(
+    lineups_payload: dict | None,
+    squad_rows: list[dict] | None,
+    side_key: str,
+    team_name: str = "",
+) -> dict | None:
+    """
+    Сверяет официальный стартовый состав (lineup_status == 'confirmed') с топ-игроками основы клуба.
+    Выявляет ключевых звёзд/бомбардиров, оставшихся вне старта (на скамейке или вне заявки),
+    и возвращает обновлённый штраф (att_mult, def_mult, missing_stars).
+    """
+    if not isinstance(lineups_payload, dict) or lineups_payload.get("lineup_status") != "confirmed":
+        return None
+    lu = lineups_payload.get("lineups")
+    if not isinstance(lu, dict) or not isinstance(lu.get(side_key), dict):
+        return None
+    side = lu[side_key]
+    starters = side.get("startXI") or side.get("starting_xi") or side.get("starters") or side.get("players") or []
+    if len(starters) < 9 or not squad_rows:
+        return None
+
+    starter_ids: set[int] = set()
+    starter_names: set[str] = set()
+    for pl in starters:
+        if not isinstance(pl, dict):
+            continue
+        pid = _to_int(pl.get("player_id") or pl.get("id") or (pl.get("player") or {}).get("id") if isinstance(pl.get("player"), dict) else pl.get("player_id"))
+        if pid:
+            starter_ids.add(pid)
+        nm = str(pl.get("name") or pl.get("player_name") or (pl.get("player") or {}).get("name") if isinstance(pl.get("player"), dict) else "").strip().lower()
+        if nm:
+            starter_names.add(nm)
+
+    # Берём 11 самых ценных / часто играющих игроков основы
+    ranked = sorted(
+        [p for p in squad_rows if isinstance(p, dict)],
+        key=lambda p: ((_to_float(p.get("market_value_eur")) or 0.0), (_to_int(p.get("apps_365d")) or 0)),
+        reverse=True,
+    )[:11]
+    if not ranked:
+        return None
+
+    total_w = 0.0
+    missing_w = 0.0
+    missing_att = 0.0
+    missing_def = 0.0
+    missing_stars: list[str] = []
+
+    for p in ranked:
+        pid = _to_int(p.get("id") or p.get("player_id"))
+        nm = str(p.get("name") or p.get("player_name") or "").strip()
+        mv = _to_float(p.get("market_value_eur")) or 0.0
+        w = (mv / 1_000_000.0) if mv > 0 else max(2.0, (_to_int(p.get("apps_365d")) or 10) * 0.4)
+        total_w += w
+
+        in_xi = (pid in starter_ids) if pid else False
+        if not in_xi and nm:
+            in_xi = nm.lower() in starter_names
+        if not in_xi:
+            missing_w += w
+            pos = str(p.get("position") or "").upper()[:1]
+            if pos in ("F", "M"):
+                missing_att += w
+            else:
+                missing_def += w
+            missing_stars.append(nm or f"#{pid}")
+
+    if total_w <= 0:
+        return None
+
+    share = min(0.55, missing_w / total_w)
+    att_sh = min(0.45, missing_att / total_w)
+    def_sh = min(0.45, missing_def / total_w)
+    att_mult = round(max(0.86, 1.0 - 0.32 * att_sh - 0.10 * share), 4)
+    def_mult = round(min(1.09, 1.0 + 0.24 * def_sh + 0.08 * share), 4)
+
+    return {
+        "team": team_name,
+        "confirmed": True,
+        "missing_count": len(missing_stars),
+        "missing_share_pct": round(share * 100.0, 1),
+        "missing_stars": missing_stars[:5],
+        "att_mult": att_mult,
+        "def_mult": def_mult,
+    }
+
+
+def normalize_average_positions(raw_avg_pos: dict | None) -> dict:
+    """Нормализует средние позиции игроков на поле (0..100 x 0..100) из /events/{id}/stats/."""
+    if not isinstance(raw_avg_pos, dict):
+        return {"home": [], "away": []}
+
+    def _norm_side(arr) -> list[dict]:
+        out = []
+        if not isinstance(arr, list):
+            return out
+        for p in arr[:18]:
+            if not isinstance(p, dict):
+                continue
+            x = _to_float(p.get("x"))
+            y = _to_float(p.get("y"))
+            if x is None or y is None:
+                continue
+            out.append({
+                "player_id": _to_int(p.get("player_id") or p.get("id")),
+                "name": str(p.get("name") or p.get("player_name") or "?"),
+                "pos": str(p.get("pos") or p.get("position") or ""),
+                "x": round(max(0.0, min(100.0, x)), 1),
+                "y": round(max(0.0, min(100.0, y)), 1),
+                "n": _to_int(p.get("n") or p.get("touches")) or 1,
+            })
+        out.sort(key=lambda r: r["n"], reverse=True)
+        return out[:11]
+
+    return {
+        "home": _norm_side(raw_avg_pos.get("home")),
+        "away": _norm_side(raw_avg_pos.get("away")),
+    }
+
+
+def normalize_heatmaps(
+    raw_heatmaps: list[dict] | None,
+    name_by_pid: dict[int, str] | None = None,
+    home_team_id: int = 0,
+    away_team_id: int = 0,
+) -> list[dict]:
+    """Нормализует тепловые карты касаний игроков (/events/{id}/heatmaps/) для SVG-визуализации."""
+    if not isinstance(raw_heatmaps, list):
+        return []
+    names = name_by_pid or {}
+    out: list[dict] = []
+    for hm in raw_heatmaps:
+        if not isinstance(hm, dict):
+            continue
+        pid = _to_int(hm.get("player_id") or hm.get("id"))
+        tid = _to_int(hm.get("team_id")) or 0
+        raw_pts = hm.get("points") or hm.get("heatmap") or []
+        if not isinstance(raw_pts, list) or not raw_pts:
+            continue
+        pts: list[list[float]] = []
+        for pt in raw_pts[:220]:
+            if isinstance(pt, dict):
+                px, py = _to_float(pt.get("x")), _to_float(pt.get("y"))
+            elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                px, py = _to_float(pt[0]), _to_float(pt[1])
+            else:
+                continue
+            if px is not None and py is not None:
+                pts.append([round(max(0.0, min(100.0, px)), 1), round(max(0.0, min(100.0, py)), 1)])
+        if not pts:
+            continue
+        side = "home" if (home_team_id and tid == home_team_id) else ("away" if (away_team_id and tid == away_team_id) else "other")
+        out.append({
+            "player_id": pid,
+            "name": str(hm.get("player_name") or hm.get("name") or names.get(pid or 0) or f"Игрок #{pid or '?'}"),
+            "team_id": tid,
+            "side": side,
+            "minutes": _to_int(hm.get("minutes_played")) or 0,
+            "touches": len(pts),
+            "points": pts,
+        })
+    out.sort(key=lambda r: (0 if r["side"] == "home" else (1 if r["side"] == "away" else 2), -r["touches"]))
+    return out[:30]

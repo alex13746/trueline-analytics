@@ -51,3 +51,41 @@ class TelegramNotary:
                 return str(data.get("result", {}).get("message_id", ""))
         except Exception:
             return None
+
+    async def publish_lineup_alert(
+        self,
+        session: aiohttp.ClientSession,
+        match_label: str,
+        league: str,
+        kickoff_msk: str,
+        summary_text: str,
+        best_signal_text: str = "",
+    ) -> bool:
+        """Отправляет алерт в Telegram при выходе официальных составов за 45–75 мин до старта."""
+        if not (settings.tg_notary_enabled and settings.tg_bot_token and settings.tg_notary_chat_id):
+            return False
+
+        text = (
+            f"📋 <b>TrueLine: Официальные составы!</b>\n"
+            f"⚽ {match_label} ({league})\n"
+            f"🕒 Старт: {kickoff_msk}\n"
+            f"🔎 {summary_text}"
+        )
+        if best_signal_text:
+            text += f"\n💡 {best_signal_text}"
+
+        url = f"https://api.telegram.org/bot{settings.tg_bot_token}/sendMessage"
+        try:
+            async with session.post(
+                url,
+                json={
+                    "chat_id": settings.tg_notary_chat_id,
+                    "text": text,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                return resp.status == 200
+        except Exception:
+            return False

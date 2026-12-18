@@ -5,6 +5,10 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
+    analyze_two_legged_tie,
+    compute_confirmed_lineup_delta,
+    compute_fatigue_index,
+    summarize_referee_profile,
     build_split_from_team_fixtures,
     bzzoiro_img_url,
     compute_injury_impact,
@@ -16,7 +20,10 @@ from collectors.bzzoiro import (
     parse_bzzoiro_form_to_split,
     parse_standings_to_team_form,
 )
+from collectors.clubelo import ClubEloClient, blend_elo_ensemble, match_clubelo_rating
 from collectors.footbolno import FootbolnoClient, pick_featured_russian_leagues
+from collectors.open_meteo import OpenMeteoClient
+from collectors.sharp_odds import SharpOddsClient, _norm_t as _sharp_norm, evaluate_sharp_vs_soft
 from collectors.ru_bridge import (
     _norm_club,
     compute_multiyear_ru_team_stats,
@@ -87,10 +94,26 @@ def build_extra_ai_context(model_data: dict) -> str:
         parts.append(
             f"Polymarket 1X2: {round(float(m1.get('home',0))*100,1)}%/{round(float(m1.get('draw',0))*100,1)}%/{round(float(m1.get('away',0))*100,1)}% (объём 24ч ${vol:.0f})"
         )
+    if weather.get("wind_ms") is not None:
+        parts.append(f"Ветер: {weather['wind_ms']} м/с")
+    fat = model_data.get("fatigue") or {}
+    for side, lbl in (("home", "Усталость Д"), ("away", "Усталость Г")):
+        f = fat.get(side) or {}
+        if f.get("label"):
+            parts.append(f"{lbl}: {f['label']} ({f.get('days_rest')}д отдыха, {f.get('matches_14d')} игр/14д)")
+    ref = model_data.get("referee_profile") or {}
+    if ref.get("name"):
+        parts.append(f"Судья: {ref['name']} (ЖК {ref.get('avg_yellow')}, КК {ref.get('avg_red')}{' — СТРОГИЙ' if ref.get('is_strict') else ''})")
+    tleg = model_data.get("two_leg") or {}
+    if tleg.get("note"):
+        parts.append(tleg["note"])
+    la = model_data.get("lineup_alert") or {}
+    if la.get("summary"):
+        parts.append(f"Офиц. составы: {la['summary']}")
     factors = model_data.get("factors") or []
     if factors:
-        parts.append("Поправки модели: " + "; ".join(factors[:4]))
-    return " | ".join(parts)[:650]
+        parts.append("Поправки модели: " + "; ".join(factors[:5]))
+    return " | ".join(parts)[:850]
 
 
 class AnalyticsPipeline:
@@ -101,6 +124,9 @@ class AnalyticsPipeline:
         self.bzz = BzzoiroClient(session)
         self.sstats = SStatsClient(session)
         self.footbolno = FootbolnoClient(session)
+        self.meteo = OpenMeteoClient(session)
+        self.clubelo = ClubEloClient(session)
+        self.sharp = SharpOddsClient(session, settings.the_odds_api_key, settings.oddspapi_api_key)
         self.scout = AIScout()
         self.notary = TelegramNotary()
 
@@ -154,6 +180,8 @@ class AnalyticsPipeline:
 
         # 1. Глобальная таблица рейтингов силы (attack, defence, goals_for/against, global Elo, effective_matches)
         ratings_list = await self.bzz.get_all_ratings(max_pages=6)
+        clubelo_map = await self.clubelo.get_daily_ratings()
+        pinnacle_map = await self.sharp.fetch_pinnacle_map(max_leagues=8) if (settings.the_odds_api_key.strip() or settings.oddspapi_api_key.strip()) else {}
         ratings_by_team: dict[int, dict] = {}
         for r in ratings_list:
             t_obj = r.get("team") if isinstance(r.get("team"), dict) else {}
@@ -176,7 +204,7 @@ class AnalyticsPipeline:
 
         # 3. Пакетные консенсусные коэффициенты (1X2, OU_2_5, BTTS) с opening_decimal_odds и movement
         odds_rows: list[dict] = []
-        for mk in ("1x2", "over_under_25", "btts"):
+        for mk in ("1x2", "over_under_25", "btts", "double_chance", "draw_no_bet"):
             rows = await self.bzz.get_odds_feed(market=mk, is_live=False, limit=200, max_pages=2)
             odds_rows.extend(rows)
         odds_by_event = parse_bzzoiro_consensus_odds_rows(odds_rows)
@@ -208,6 +236,41 @@ class AnalyticsPipeline:
         low_data_cnt = 0
         projections_cache: dict[int, dict | None] = {}
         team_history_cache: dict[tuple[int, bool], dict] = {}
+
+        # 3c. Пакетная мировая погода Open-Meteo (ветер/осадки/температура) сразу на ВСЕ 220 матчей мира за 2-4 запроса!
+        weather_items = []
+        venue_coords_cache: dict[int, tuple[float | None, float | None, str]] = {}
+        for idx_p, p_w in enumerate(parsed_list[:220]):
+            v_inf = p_w.get("venue") or {}
+            v_lat, v_lon, v_city = None, None, str(v_inf.get("city") or "")
+            vid = v_inf.get("id")
+            # Для первых 35 матчей с venue_id подтягиваем точные координаты стадиона (кэш 7 дней!)
+            if vid and len(venue_coords_cache) < 35:
+                if vid not in venue_coords_cache:
+                    vd = await self.bzz.get_venue_detail(int(vid))
+                    if isinstance(vd, dict):
+                        venue_coords_cache[vid] = (
+                            _safe_float(vd.get("latitude") or vd.get("lat")),
+                            _safe_float(vd.get("longitude") or vd.get("lng") or vd.get("lon")),
+                            str(vd.get("city") or ""),
+                        )
+                        if vd.get("name") and not v_inf.get("name"):
+                            v_inf["name"] = vd["name"]
+                            v_inf["city"] = str(vd.get("city") or "")
+                            p_w["venue"] = v_inf
+                    else:
+                        venue_coords_cache[vid] = (None, None, "")
+                v_lat, v_lon, vc2 = venue_coords_cache[vid]
+                v_city = v_city or vc2
+            weather_items.append({
+                "key": p_w["bzz_event_id"],
+                "kickoff_utc": p_w["kickoff_at"],
+                "lat": v_lat,
+                "lon": v_lon,
+                "city": v_city,
+                "country": p_w.get("country") or "",
+            })
+        batch_weather_map = await self.meteo.get_kickoff_weather_batch(weather_items, chunk_size=35)
 
         for p in parsed_list[:220]:
             bzz_id = p["bzz_event_id"]
@@ -266,6 +329,25 @@ class AnalyticsPipeline:
             away_inj_imp = (existing_model.get("injury_impact") or {}).get("away") or {}
             polymarket_data = existing_model.get("polymarket")
             motivation_data = existing_model.get("motivation") or {}
+            home_fatigue = (existing_model.get("fatigue") or {}).get("home")
+            away_fatigue = (existing_model.get("fatigue") or {}).get("away")
+            ref_profile = existing_model.get("referee_profile")
+            two_leg_ctx = existing_model.get("two_leg")
+            open_meteo_w = batch_weather_map.get(bzz_id) or existing_model.get("open_meteo")
+
+            # ClubElo ансамбль (0 лишних HTTP-запросов, из ежедневной кэшированной таблицы)
+            ce_h_rec = match_clubelo_rating(p["home_team"], clubelo_map)
+            ce_a_rec = match_clubelo_rating(p["away_team"], clubelo_map)
+            ce_h = ce_h_rec["elo"] if ce_h_rec else None
+            ce_a = ce_a_rec["elo"] if ce_a_rec else None
+            ens_h = blend_elo_ensemble((hr or {}).get("global_rating"), ce_h, None)
+            ens_a = blend_elo_ensemble((ar or {}).get("global_rating"), ce_a, None)
+            if ens_h is not None:
+                match.home_glicko = ens_h
+            if ens_a is not None:
+                match.away_glicko = ens_a
+
+            sharp_pinnacle = pinnacle_map.get((_sharp_norm(p["home_team"]), _sharp_norm(p["away_team"]))) if pinnacle_map else existing_model.get("sharp_pinnacle")
 
             # Вспомогательная догрузка многолетней истории команды (прошлые сезоны + все турниры)
             async def _ensure_multiyear_split(tid: int, is_home_side: bool, cur_split: dict, cur_rating: dict | None) -> dict:
@@ -341,6 +423,45 @@ class AnalyticsPipeline:
                 if combined_inj:
                     match.injuries_json = json.dumps(combined_inj[:20], ensure_ascii=False)
 
+                # Индекс усталости (отдых / игры за 14д / перелёт)
+                if h_tid > 0:
+                    h_fin_fx = await self.bzz.get_team_fixtures(h_tid, status="finished", limit=8)
+                    home_fatigue = compute_fatigue_index(h_fin_fx, p["kickoff_at"], travel_distance_km=0.0)
+                if a_tid > 0:
+                    a_fin_fx = await self.bzz.get_team_fixtures(a_tid, status="finished", limit=8)
+                    away_fatigue = compute_fatigue_index(a_fin_fx, p["kickoff_at"], travel_distance_km=p.get("travel_distance"))
+
+                # Профиль судьи (если назначен)
+                if p.get("referee_id") and not ref_profile:
+                    ref_raw = await self.bzz.get_referee_detail(int(p["referee_id"]))
+                    ref_profile = summarize_referee_profile(ref_raw)
+                    if ref_profile and not match.referee:
+                        match.referee = ref_profile["name"]
+
+                # Контекст ответного матча (previous_leg_event_id)
+                if p.get("previous_leg_event_id") and not two_leg_ctx:
+                    prev_raw = await self.bzz.get_event_detail(int(p["previous_leg_event_id"]))
+                    two_leg_ctx = analyze_two_legged_tie(prev_raw, h_tid, a_tid)
+
+                # Погода и ветер Open-Meteo по координатам стадиона или городу
+                if not open_meteo_w:
+                    v_info = p.get("venue") or {}
+                    v_lat, v_lon, v_city = None, None, v_info.get("city") or ""
+                    if v_info.get("id"):
+                        v_det = await self.bzz.get_venue_detail(int(v_info["id"]))
+                        if isinstance(v_det, dict):
+                            v_lat = _safe_float(v_det.get("latitude") or v_det.get("lat"))
+                            v_lon = _safe_float(v_det.get("longitude") or v_det.get("lng") or v_det.get("lon"))
+                            v_city = v_city or str(v_det.get("city") or "")
+                            if v_det.get("name") and not v_info.get("name"):
+                                v_info["name"] = v_det["name"]
+                                v_info["city"] = v_city
+                                p["venue"] = v_info
+                    if (v_lat is not None and v_lon is not None) or v_city:
+                        open_meteo_w = await self.meteo.get_kickoff_weather(
+                            p["kickoff_at"], lat=v_lat, lon=v_lon, city=v_city
+                        )
+
             # Многолетняя догрузка для ЛЮБОЙ команды (включая новичков лиг и все лиги мира)
             home_split = await _ensure_multiyear_split(h_tid, True, home_split, hr)
             away_split = await _ensure_multiyear_split(a_tid, False, away_split, ar)
@@ -397,6 +518,13 @@ class AnalyticsPipeline:
                 away_injury=away_inj_imp,
                 weather_code=weather_code,
                 neutral_ground=bool(p.get("neutral_ground")),
+                open_meteo_weather=open_meteo_w,
+                home_clubelo=ce_h,
+                away_clubelo=ce_a,
+                home_fatigue=home_fatigue,
+                away_fatigue=away_fatigue,
+                two_leg_context=two_leg_ctx,
+                referee_profile=ref_profile,
             )
             match.home_xg_avg = lam_h
             match.away_xg_avg = lam_a
@@ -458,8 +586,17 @@ class AnalyticsPipeline:
                     },
                     "polymarket": polymarket_data,
                     "motivation": motivation_data,
-                    "weather": p.get("weather") or existing_model.get("weather"),
+                    "weather": open_meteo_w or p.get("weather") or existing_model.get("weather"),
+                    "open_meteo": open_meteo_w or existing_model.get("open_meteo"),
                     "venue": p.get("venue") or existing_model.get("venue"),
+                    "referee_id": p.get("referee_id") or existing_model.get("referee_id"),
+                    "referee_profile": ref_profile or existing_model.get("referee_profile"),
+                    "fatigue": {"home": home_fatigue, "away": away_fatigue},
+                    "two_leg": two_leg_ctx or existing_model.get("two_leg"),
+                    "clubelo": {"home": ce_h, "away": ce_a, "ensemble_home": ens_h, "ensemble_away": ens_a},
+                    "sharp_pinnacle": sharp_pinnacle,
+                    "lineup_alert": existing_model.get("lineup_alert"),
+                    "confirmed_lineup_checked": bool(existing_model.get("confirmed_lineup_checked")),
                     "home_coach": p.get("home_coach") or existing_model.get("home_coach"),
                     "away_coach": p.get("away_coach") or existing_model.get("away_coach"),
                     "derby": bool(p.get("derby")),
@@ -483,6 +620,7 @@ class AnalyticsPipeline:
             "synced_matches": synced + ru_res.get("synced_matches", 0),
             "ru_synced_matches": ru_res.get("synced_matches", 0),
             "deep_enriched_top": enriched_deep,
+            "world_weather_loaded": len(batch_weather_map),
             "history_backfilled_teams": history_backfilled_teams,
             "full_data_both_teams": full_data_cnt + ru_res.get("full_data_both_teams", 0),
             "low_data_matches": low_data_cnt,
@@ -698,6 +836,11 @@ class AnalyticsPipeline:
                         "provider": "sstats_ru",
                         "is_russian": True,
                         "venue": ({"name": venue_fb, "city": city_fb} if venue_fb else existing_model.get("venue")),
+                        "weather": (
+                            await self.meteo.get_kickoff_weather(match.kickoff_at, city=city_fb)
+                            if (city_fb and synced < 10 and not existing_model.get("weather"))
+                            else existing_model.get("weather")
+                        ),
                         "footbolno_history_games": {"home": (fb_h or {}).get("matches_total_since_2016", 0), "away": (fb_a or {}).get("matches_total_since_2016", 0)},
                         "bzz_home_team_id": bzz_h_id,
                         "bzz_away_team_id": bzz_a_id,
@@ -754,7 +897,7 @@ class AnalyticsPipeline:
 
         # Обновляем пакетные кэфы с opening/movement
         odds_rows: list[dict] = []
-        for mk in ("1x2", "over_under_25", "btts"):
+        for mk in ("1x2", "over_under_25", "btts", "double_chance", "draw_no_bet"):
             odds_rows.extend(await self.bzz.get_odds_feed(market=mk, is_live=False, limit=200, max_pages=2))
         odds_by_event = parse_bzzoiro_consensus_odds_rows(odds_rows)
 
@@ -831,6 +974,10 @@ class AnalyticsPipeline:
                 pm_note = (
                     f" | Polymarket {pm_align['pm_prob_pct']}% ({'✓ согласен' if pm_align['agrees'] else 'нейтр.'})"
                 )
+            sh_align = evaluate_sharp_vs_soft(best.market, best.selection, best.bookie_odds, model_data.get("sharp_pinnacle"))
+            if sh_align:
+                sh_lbl = '✓ Sharp' if sh_align['sharp_agrees'] else f"{sh_align['sharp_edge_pct']:+.1f}%"
+                pm_note += f" | Pinnacle {sh_align['pinnacle_odds']} ({sh_lbl})"
 
             # 1) SHADOW_A: Математика v3 (0 токенов)
             created_a = await self._record_shadow_prediction(
@@ -900,7 +1047,129 @@ class AnalyticsPipeline:
                             predictions_created += 1
 
         await db.commit()
-        return {"provider": "bzzoiro", "snapshots_saved": snapshots_saved, "predictions_created": predictions_created}
+        lu_alerts = await self.check_confirmed_lineups_and_recalc(db)
+        return {
+            "provider": "bzzoiro",
+            "snapshots_saved": snapshots_saved,
+            "predictions_created": predictions_created,
+            "confirmed_lineup_recalcs": lu_alerts,
+        }
+
+    async def check_confirmed_lineups_and_recalc(self, db: AsyncSession) -> int:
+        """
+        За 15–75 минут до стартового свистка проверяет выход официальных составов (confirmed XI).
+        Если ключевые игроки основы остались вне старта — пересчитывает λ и EV% и отправляет алерт в Telegram.
+        """
+        now = datetime.now(timezone.utc)
+        win_start = now + timedelta(minutes=10)
+        win_end = now + timedelta(minutes=75)
+
+        res = await db.execute(
+            select(Match)
+            .where(
+                Match.provider == "bzzoiro",
+                Match.status == "SCHEDULED",
+                Match.kickoff_at >= win_start,
+                Match.kickoff_at <= win_end,
+            )
+            .order_by(Match.kickoff_at.asc())
+            .limit(15)
+        )
+        matches = res.scalars().all()
+        recalcs = 0
+
+        for m in matches:
+            md = json.loads(m.model_json or "{}")
+            if md.get("confirmed_lineup_checked"):
+                continue
+            bzz_id = int(md.get("bzz_event_id") or decode_bzzoiro_external_id(m.external_id))
+            lu = await self.bzz.get_event_lineups(bzz_id)
+            if not isinstance(lu, dict) or lu.get("lineup_status") != "confirmed":
+                continue
+
+            md["lineups"] = lu
+            md["confirmed_lineup_checked"] = True
+
+            h_sq = await self.bzz.get_team_squad(m.home_team_id, played_within_days=90) if m.home_team_id else []
+            a_sq = await self.bzz.get_team_squad(m.away_team_id, played_within_days=90) if m.away_team_id else []
+            h_delta = compute_confirmed_lineup_delta(lu, h_sq, "home", m.home_team)
+            a_delta = compute_confirmed_lineup_delta(lu, a_sq, "away", m.away_team)
+
+            if h_delta or a_delta:
+                ratings_blk = md.get("ratings") or {}
+                splits_blk = md.get("splits") or {}
+                fat_blk = md.get("fatigue") or {}
+                ce_blk = md.get("clubelo") or {}
+
+                lam_h, lam_a, factors = estimate_expected_goals_v3(
+                    home_rating=ratings_blk.get("home"),
+                    away_rating=ratings_blk.get("away"),
+                    home_form=splits_blk.get("home"),
+                    away_form=splits_blk.get("away"),
+                    home_injury=h_delta,
+                    away_injury=a_delta,
+                    neutral_ground=bool(md.get("neutral_ground")),
+                    open_meteo_weather=md.get("open_meteo") or md.get("weather"),
+                    home_clubelo=ce_blk.get("home"),
+                    away_clubelo=ce_blk.get("away"),
+                    home_fatigue=fat_blk.get("home"),
+                    away_fatigue=fat_blk.get("away"),
+                    two_leg_context=md.get("two_leg"),
+                    referee_profile=md.get("referee_profile"),
+                )
+                rho_val = -0.11 if md.get("derby") else -0.09
+                probs = compute_match_probabilities(lam_h, lam_a, rho=rho_val)
+                md.update({
+                    "lambda_home": probs.lambda_home,
+                    "lambda_away": probs.lambda_away,
+                    "p_home": probs.p_home,
+                    "p_draw": probs.p_draw,
+                    "p_away": probs.p_away,
+                    "p_over_25": probs.p_over_25,
+                    "p_btts_yes": probs.p_btts_yes,
+                    "top_scores": probs.top_scores,
+                    "factors": factors,
+                })
+                m.home_xg_avg = lam_h
+                m.away_xg_avg = lam_a
+
+                parts = []
+                if h_delta and h_delta["missing_stars"]:
+                    parts.append(f"{m.home_team} без: {', '.join(h_delta['missing_stars'][:3])}")
+                if a_delta and a_delta["missing_stars"]:
+                    parts.append(f"{m.away_team} без: {', '.join(a_delta['missing_stars'][:3])}")
+                summary_txt = " | ".join(parts) if parts else "Оптимальные стартовые составы"
+
+                opps = find_value_opportunities(probs, md.get("odds") or {})
+                sig_txt = ""
+                if opps:
+                    b0 = opps[0]
+                    sig_txt = f"Актуальный сигнал: {b0.market}:{b0.selection} @{b0.bookie_odds} (EV +{b0.ev_pct}%)"
+
+                md["lineup_alert"] = {
+                    "checked_at": now.strftime("%H:%M UTC"),
+                    "summary": summary_txt,
+                    "signal": sig_txt,
+                    "home_missing": (h_delta or {}).get("missing_stars") or [],
+                    "away_missing": (a_delta or {}).get("missing_stars") or [],
+                }
+                if parts or opps:
+                    ko_msk = (_as_utc(m.kickoff_at) + timedelta(hours=3)).strftime("%d.%m %H:%M МСК")
+                    await self.notary.publish_lineup_alert(
+                        session=self.http,
+                        match_label=f"{m.home_team} — {m.away_team}",
+                        league=m.league_name,
+                        kickoff_msk=ko_msk,
+                        summary_text=summary_txt,
+                        best_signal_text=sig_txt,
+                    )
+                recalcs += 1
+
+            m.model_json = json.dumps(md, ensure_ascii=False)
+
+        if recalcs > 0:
+            await db.commit()
+        return recalcs
 
     async def _settle_finished_bzzoiro(self, db: AsyncSession) -> dict:
         res = await db.execute(

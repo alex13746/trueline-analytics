@@ -15,11 +15,15 @@ from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
+    analyze_two_legged_tie,
+    summarize_referee_profile,
     aggregate_player_match_log,
     bzzoiro_img_url,
     clean_shotmap,
     decode_bzzoiro_external_id,
     encode_bzzoiro_external_id,
+    normalize_average_positions,
+    normalize_heatmaps,
     normalize_momentum,
     normalize_player_stats_rows,
     normalize_standings_payload,
@@ -27,6 +31,10 @@ from collectors.bzzoiro import (
     parse_bzzoiro_event_odds_payload,
 )
 from collectors.sports_news import SportsNewsCollector, find_match_news
+from collectors.clubelo import ClubEloClient
+from collectors.football_data import FootballDataClient
+from collectors.open_meteo import OpenMeteoClient
+from collectors.sharp_odds import SharpOddsClient, evaluate_sharp_vs_soft
 from collectors.footbolno import (
     FOOTBOLNO_SOURCE_URL,
     FootbolnoClient,
@@ -63,6 +71,7 @@ from core.backtester import (
     run_walk_forward_backtest,
 )
 from core.math_engine import (
+    compute_extended_and_combo_markets,
     compute_match_probabilities,
     estimate_expected_goals,
     evaluate_polymarket_alignment,
@@ -119,7 +128,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.4.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.6.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -753,14 +762,16 @@ def create_app() -> FastAPI:
             def _want(key: str) -> bool:
                 return True if not avail else bool(avail.get(key))
 
-            want_stats = _want("stats") or _want("shotmap") or _want("momentum") or _want("xg")
-            stats_raw, inc_raw, comm_raw, h2h_raw, pstats_raw, lineups_raw = await asyncio.gather(
+            want_stats = _want("stats") or _want("shotmap") or _want("momentum") or _want("xg") or _want("average_positions")
+            stats_raw, inc_raw, comm_raw, h2h_raw, pstats_raw, lineups_raw, heatmaps_raw, videos_raw = await asyncio.gather(
                 bzz.get_event_stats(bzz_event_id, is_live=is_live) if want_stats else asyncio.sleep(0, result=None),
                 bzz.get_event_incidents(bzz_event_id, is_live=is_live) if _want("incidents") else asyncio.sleep(0, result=[]),
                 bzz.get_event_commentary(bzz_event_id, order="desc", is_live=is_live),
                 bzz.get_event_h2h(bzz_event_id),
                 bzz.get_event_player_stats(bzz_event_id, is_live=is_live) if _want("player_stats") else asyncio.sleep(0, result=[]),
                 bzz.get_event_lineups(bzz_event_id) if _want("lineups") else asyncio.sleep(0, result=None),
+                bzz.get_event_heatmaps(bzz_event_id) if (not is_live and _want("player_stats")) else asyncio.sleep(0, result=[]),
+                bzz.get_event_social(bzz_event_id, media_type="video"),
             )
 
         # Командная статистика (без подмены null нулями!)
@@ -768,6 +779,7 @@ def create_app() -> FastAPI:
         shotmap = []
         momentum = {"max_abs": 100.0, "points": []}
         xg_timeline = []
+        avg_positions = {"home": [], "away": []}
         xg_estimated_root = None
 
         if isinstance(stats_raw, dict):
@@ -780,6 +792,7 @@ def create_app() -> FastAPI:
                 }
             shotmap = clean_shotmap(stats_raw.get("shotmap"))
             momentum = normalize_momentum(stats_raw.get("momentum"))
+            avg_positions = normalize_average_positions(stats_raw.get("average_positions"))
             raw_xgt = stats_raw.get("xg_per_minute")
             if isinstance(raw_xgt, list):
                 xg_timeline = [
@@ -842,7 +855,30 @@ def create_app() -> FastAPI:
 
         incidents_list = [i for i in (inc_raw or []) if isinstance(i, dict)][:80]
 
-        has_any = bool(team_stats or shotmap or momentum["points"] or incidents_list or commentary_lines or h2h_norm or p_norm["home"] or p_norm["away"] or p_norm["other"])
+        heatmaps_norm = normalize_heatmaps(
+            heatmaps_raw,
+            name_by_pid=name_by_pid,
+            home_team_id=home_team_id,
+            away_team_id=away_team_id,
+        )
+        videos_norm = []
+        for v in (videos_raw or [])[:8]:
+            if not isinstance(v, dict):
+                continue
+            v_url = v.get("url") or v.get("video_url") or v.get("link") or v.get("embed_url")
+            if not v_url:
+                continue
+            videos_norm.append({
+                "title": str(v.get("title") or v.get("text") or "Видеообзор матча")[:120],
+                "url": str(v_url),
+                "source": str(v.get("source") or v.get("author") or v.get("account_name") or "Video"),
+                "thumbnail": v.get("thumbnail") or v.get("thumbnail_url") or v.get("image"),
+            })
+
+        has_any = bool(
+            team_stats or shotmap or momentum["points"] or avg_positions["home"] or heatmaps_norm
+            or incidents_list or commentary_lines or h2h_norm or p_norm["home"] or p_norm["away"] or p_norm["other"]
+        )
         return {
             "bzz_event_id": bzz_event_id,
             "available": avail,
@@ -852,11 +888,14 @@ def create_app() -> FastAPI:
             "shotmap": shotmap,
             "momentum": momentum,
             "xg_timeline": xg_timeline,
+            "average_positions": avg_positions,
+            "heatmaps": heatmaps_norm,
             "incidents": incidents_list,
             "commentary": commentary_lines,
             "h2h": h2h_norm,
             "player_stats": p_norm,
             "lineups": lineups_raw,
+            "videos": videos_norm,
         }
 
     @app.get("/api/matches/{match_id}/center")
@@ -910,13 +949,16 @@ def create_app() -> FastAPI:
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
             resolved = await bzz.resolve_top_leagues(settings.load_leagues_config())
-            det, odds_raw, pm_raw, pred_raw, lu_raw = await asyncio.gather(
+            det, odds_raw, pm_raw, pred_raw, lu_raw, bc_ru, vids_raw = await asyncio.gather(
                 bzz.get_event_detail(bzz_event_id),
                 bzz.get_event_odds(bzz_event_id),
                 bzz.get_event_polymarket(bzz_event_id),
                 bzz.get_event_prediction(bzz_event_id),
                 bzz.get_event_lineups(bzz_event_id),
+                bzz.get_event_broadcasts(bzz_event_id, country_code="RU"),
+                bzz.get_event_social(bzz_event_id, media_type="video"),
             )
+            bc_list = bc_ru if bc_ru else (await bzz.get_event_broadcasts(bzz_event_id, country_code=None))[:8]
         if not det:
             raise HTTPException(status_code=404, detail="Событие не найдено в Bzzoiro API")
 
@@ -1012,6 +1054,10 @@ def create_app() -> FastAPI:
             },
             "splits": {"home": {}, "away": {}},
             "markets": markets_table,
+            "extended_markets": compute_extended_and_combo_markets(
+                probs.lambda_home, probs.lambda_away, rho=(-0.11 if p.get("derby") else -0.09),
+                market_odds=odds_map, bzz_prediction=pred_raw,
+            ),
             "top_scores": probs.top_scores,
             "odds_history": [],
             "injuries": [],
@@ -1031,6 +1077,21 @@ def create_app() -> FastAPI:
                 "ratings": {},
                 "polymarket_volume": ((pm_raw or {}).get("liquidity") or {}).get("volume_24hr") if isinstance(pm_raw, dict) else None,
                 "lineups": lu_raw,
+                "broadcasts": [
+                    {
+                        "name": str(b.get("channel_name") or b.get("name") or (b.get("channel") or {}).get("name") or "ТВ-канал"),
+                        "country": str(b.get("country_code") or b.get("country") or ("RU" if bc_ru else "")),
+                    }
+                    for b in (bc_list or [])[:8] if isinstance(b, dict)
+                ],
+                "videos": [
+                    {
+                        "title": str(v.get("title") or v.get("text") or "Видеообзор")[:120],
+                        "url": str(v.get("url") or v.get("video_url") or v.get("link") or ""),
+                        "source": str(v.get("source") or v.get("author") or "Video"),
+                    }
+                    for v in (vids_raw or [])[:6] if isinstance(v, dict) and (v.get("url") or v.get("video_url") or v.get("link"))
+                ],
             },
         }
 
@@ -1104,7 +1165,7 @@ def create_app() -> FastAPI:
 
         async with aiohttp.ClientSession() as http:
             bzz = BzzoiroClient(http)
-            det, ratings_rows, form_raw, squad_raw, up_raw, fin_raw, ledger_raw = await asyncio.gather(
+            det, ratings_rows, form_raw, squad_raw, up_raw, fin_raw, ledger_raw, routes_raw = await asyncio.gather(
                 bzz.get_team_detail(team_id),
                 bzz.get_ratings(team_id=team_id, limit=5),
                 bzz.get_team_form(team_id, last=20, league_id=None),
@@ -1112,6 +1173,7 @@ def create_app() -> FastAPI:
                 bzz.get_team_fixtures(team_id, status="upcoming", limit=8),
                 bzz.get_team_fixtures(team_id, status="finished", limit=12),
                 bzz.get_transfer_ledger(team_id=team_id),
+                bzz.get_transfer_routes(team_id=team_id, min_moves=2, limit=12),
             )
             # Если фильтр 90 дней пуст (межсезонье), берём более широкое окно 365 дней
             if not squad_raw:
@@ -1219,6 +1281,29 @@ def create_app() -> FastAPI:
             "upcoming": [_fmt_fx(p) for p in parsed_up[:8]],
             "recent": [_fmt_fx(p) for p in parsed_fin[:12]],
             "transfer_ledger": ledger_obj,
+            "transfer_routes": [
+                {
+                    "partner_id": (
+                        (r.get("to_team_id") if r.get("from_team_id") == team_id else r.get("from_team_id"))
+                        or r.get("partner_team_id")
+                        or ((r.get("partner_team") or {}).get("id") if isinstance(r.get("partner_team"), dict) else None)
+                    ),
+                    "partner_name": str(
+                        (r.get("to_team_name") if r.get("from_team_id") == team_id else r.get("from_team_name"))
+                        or r.get("partner_team_name")
+                        or ((r.get("partner_team") or {}).get("name") if isinstance(r.get("partner_team"), dict) else None)
+                        or f"{r.get('from_team_name', '')} ↔ {r.get('to_team_name', '')}".strip(" ↔")
+                    ),
+                    "moves": r.get("moves") or r.get("count") or 0,
+                    "loans": r.get("loans") or 0,
+                    "fees_eur": r.get("fees_eur") or r.get("total_fees_eur") or 0,
+                    "players": [
+                        (p.get("name") if isinstance(p, dict) else str(p))
+                        for p in (r.get("players") or [])[:5]
+                    ],
+                }
+                for r in (routes_raw or [])[:10] if isinstance(r, dict)
+            ],
         }
 
     @app.get("/api/players/{player_id}/profile")
@@ -1313,6 +1398,22 @@ def create_app() -> FastAPI:
             },
             "career": (career_raw or [])[:12],
         }
+
+
+    @app.get("/api/referees/{referee_id}/profile")
+    async def api_referee_profile(
+        referee_id: int,
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            raise HTTPException(status_code=400, detail="Для профиля судьи требуется BZZOIRO_API_KEY")
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            ref_raw = await bzz.get_referee_detail(referee_id)
+        prof = summarize_referee_profile(ref_raw)
+        if not prof:
+            raise HTTPException(status_code=404, detail="Профиль судьи не найден в Bzzoiro API")
+        return {"referee": prof, "raw": ref_raw}
 
     @app.get("/api/transfers/feed")
     async def api_transfers_feed(
@@ -1587,6 +1688,15 @@ def create_app() -> FastAPI:
                 "league_logo": (model_data.get("logos") or {}).get("league") or (bzzoiro_img_url("league", m.league_id) if m.provider == "bzzoiro" else None),
                 "derby": bool(model_data.get("derby")),
                 "has_polymarket": bool(model_data.get("polymarket")),
+                "sharp_agrees": bool(
+                    best_opp and model_data.get("sharp_pinnacle")
+                    and (evaluate_sharp_vs_soft(best_opp.market, best_opp.selection, best_opp.bookie_odds, model_data.get("sharp_pinnacle")) or {}).get("sharp_agrees")
+                ),
+                "weather_short": (
+                    f"{(model_data.get('weather') or {}).get('temp_c')}°C"
+                    + (f" · {(model_data.get('weather') or {}).get('wind_ms')}м/с" if (model_data.get("weather") or {}).get("wind_ms") is not None else "")
+                    if (model_data.get("weather") or {}).get("temp_c") is not None else None
+                ),
                 "league": m.league_name,
                 "country": m.country,
                 "kickoff_at": m.kickoff_at.isoformat(),
@@ -1748,17 +1858,78 @@ def create_app() -> FastAPI:
             dirty_model = False
             async with aiohttp.ClientSession() as http:
                 bzz = BzzoiroClient(http)
-                if not model_data.get("weather") or not model_data.get("home_coach"):
+                if not model_data.get("weather") or not model_data.get("home_coach") or not model_data.get("referee_id"):
                     det = await bzz.get_event_detail(bzz_id)
                     if det:
                         p_det = parse_bzzoiro_event(det)
                         if p_det:
-                            for k in ("weather", "venue", "home_coach", "away_coach", "derby", "neutral_ground", "travel_distance"):
+                            for k in ("weather", "venue", "home_coach", "away_coach", "derby", "neutral_ground", "travel_distance", "referee_id", "previous_leg_event_id"):
                                 if p_det.get(k) is not None:
                                     model_data[k] = p_det[k]
                             if p_det.get("referee") and not m.referee:
                                 m.referee = p_det["referee"]
                             dirty_model = True
+                # Ленивая догрузка профиля судьи и ответного матча
+                if model_data.get("referee_id") and not model_data.get("referee_profile"):
+                    r_raw = await bzz.get_referee_detail(int(model_data["referee_id"]))
+                    r_prof = summarize_referee_profile(r_raw)
+                    if r_prof:
+                        model_data["referee_profile"] = r_prof
+                        dirty_model = True
+                if model_data.get("previous_leg_event_id") and not model_data.get("two_leg"):
+                    prev_d = await bzz.get_event_detail(int(model_data["previous_leg_event_id"]))
+                    tl_ctx = analyze_two_legged_tie(prev_d, m.home_team_id, m.away_team_id)
+                    if tl_ctx:
+                        model_data["two_leg"] = tl_ctx
+                        dirty_model = True
+                # Ленивая догрузка точной погоды + ветра из Open-Meteo
+                if not model_data.get("open_meteo"):
+                    v_info = model_data.get("venue") or {}
+                    v_lat, v_lon, v_city = None, None, v_info.get("city") or ""
+                    if v_info.get("id"):
+                        v_det = await bzz.get_venue_detail(int(v_info["id"]))
+                        if isinstance(v_det, dict):
+                            v_lat = v_det.get("latitude") or v_det.get("lat")
+                            v_lon = v_det.get("longitude") or v_det.get("lng") or v_det.get("lon")
+                            v_city = v_city or str(v_det.get("city") or "")
+                            if v_det.get("name") and not v_info.get("name"):
+                                v_info["name"] = v_det["name"]
+                                v_info["city"] = v_city
+                                model_data["venue"] = v_info
+                    if (v_lat is not None and v_lon is not None) or v_city:
+                        om = await OpenMeteoClient(http).get_kickoff_weather(
+                            m.kickoff_at,
+                            lat=float(v_lat) if v_lat is not None else None,
+                            lon=float(v_lon) if v_lon is not None else None,
+                            city=v_city,
+                        )
+                        if om:
+                            model_data["open_meteo"] = om
+                            model_data["weather"] = om
+                            dirty_model = True
+                # Ленивая догрузка ТВ-трансляций (РФ + мир) и видеообзоров
+                if model_data.get("broadcasts") is None:
+                    bc_ru = await bzz.get_event_broadcasts(bzz_id, country_code="RU")
+                    bc_use = bc_ru if bc_ru else (await bzz.get_event_broadcasts(bzz_id, country_code=None))[:8]
+                    model_data["broadcasts"] = [
+                        {
+                            "name": str(b.get("channel_name") or b.get("name") or (b.get("channel") or {}).get("name") or "ТВ-канал"),
+                            "country": str(b.get("country_code") or b.get("country") or ("RU" if bc_ru else "")),
+                        }
+                        for b in (bc_use or [])[:8] if isinstance(b, dict)
+                    ]
+                    dirty_model = True
+                if model_data.get("videos") is None:
+                    vids = await bzz.get_event_social(bzz_id, media_type="video")
+                    model_data["videos"] = [
+                        {
+                            "title": str(v.get("title") or v.get("text") or "Видеообзор")[:120],
+                            "url": str(v.get("url") or v.get("video_url") or v.get("link") or ""),
+                            "source": str(v.get("source") or v.get("author") or "Video"),
+                        }
+                        for v in (vids or [])[:6] if isinstance(v, dict) and (v.get("url") or v.get("video_url") or v.get("link"))
+                    ]
+                    dirty_model = True
                 if model_data.get("polymarket") is None:
                     pm = await bzz.get_event_polymarket(bzz_id)
                     if pm:
@@ -1852,6 +2023,11 @@ def create_app() -> FastAPI:
                 bp = (bzz_ref_now.get(row["market"]) or {}).get(row["selection"])
                 if bp is not None:
                     row["bzz_benchmark_pct"] = round(float(bp), 1)
+            if row.get("bookie_odds") and model_data.get("sharp_pinnacle"):
+                sh = evaluate_sharp_vs_soft(row["market"], row["selection"], row["bookie_odds"], model_data["sharp_pinnacle"])
+                if sh:
+                    row["pinnacle_odds"] = sh["pinnacle_odds"]
+                    row["sharp_agrees"] = sh["sharp_agrees"]
 
         logos_obj = model_data.get("logos") or (
             {
@@ -1907,6 +2083,13 @@ def create_app() -> FastAPI:
             },
             "splits": splits,
             "markets": markets_table,
+            "extended_markets": compute_extended_and_combo_markets(
+                probs.lambda_home,
+                probs.lambda_away,
+                rho=(-0.11 if model_data.get("derby") else -0.09),
+                market_odds=odds_map,
+                bzz_prediction=model_data.get("bzz_benchmark"),
+            ),
             "top_scores": probs.top_scores,
             "odds_history": odds_history,
             "injuries": injuries,
@@ -1926,6 +2109,14 @@ def create_app() -> FastAPI:
                 "ratings": model_data.get("ratings") or {},
                 "polymarket_volume": ((model_data.get("polymarket") or {}).get("liquidity") or {}).get("volume_24hr"),
                 "lineups": model_data.get("lineups"),
+                "referee_profile": model_data.get("referee_profile"),
+                "fatigue": model_data.get("fatigue") or {},
+                "two_leg": model_data.get("two_leg"),
+                "clubelo": model_data.get("clubelo") or {},
+                "sharp_pinnacle": model_data.get("sharp_pinnacle"),
+                "lineup_alert": model_data.get("lineup_alert"),
+                "broadcasts": model_data.get("broadcasts") or [],
+                "videos": model_data.get("videos") or [],
             },
         }
 
@@ -2298,6 +2489,41 @@ def create_app() -> FastAPI:
             source_label=label,
         )
 
+
+    @app.post("/api/truth/backtest/football-data")
+    async def api_run_football_data_backtest(
+        season: str = Query("2425"),   # 2526 | 2425 | 2324 | 2223
+        scope: str = Query("TOP5"),    # TOP5 | TOP4_NOBL | E0 | SP1 | I1 | D1 | F1 | N1 | P1 | E1
+        min_ev: float = Query(3.5, ge=0.0, le=25.0),
+        max_ev: float = Query(15.0, ge=5.0, le=50.0),
+        max_odds: float = Query(5.5, ge=1.5, le=15.0),
+        min_matches: int = Query(5, ge=2, le=15),
+        _: dict = Depends(require_user),
+    ):
+        clean_season = season.strip()
+        if not (len(clean_season) == 4 and clean_season.isdigit()):
+            raise HTTPException(status_code=400, detail="Сезон должен быть в формате 4 цифр, например 2425 или 2526")
+
+        async with aiohttp.ClientSession() as http:
+            fd = FootballDataClient(http)
+            hist_matches = await fd.fetch_scope(season_code=clean_season, scope=scope)
+
+        if not hist_matches:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Football-Data.co.uk не вернул матчей за сезон {clean_season} (scope={scope})",
+            )
+
+        label = f"PINNACLE_CLV_{clean_season}_{scope}"
+        return run_walk_forward_backtest(
+            hist_matches,
+            min_matches_per_team=min_matches,
+            min_ev_pct=min_ev,
+            max_ev_pct=max_ev,
+            max_odds=max_odds,
+            source_label=label,
+        )
+
     # ---------------- Admin Control, Beta Invites & Diagnostics ----------------
     @app.post("/api/admin/access-mode")
     async def api_set_access_mode(
@@ -2450,6 +2676,36 @@ def create_app() -> FastAPI:
                 "status": "OK" if nstats["feeds_ok"] > 0 else "WARN",
                 "latency_ms": ms,
                 "details": f"Лент OK: {nstats['feeds_ok']}/{nstats['feeds_total']} | релевантных: {nstats['items_matched']}",
+            })
+
+        async with aiohttp.ClientSession() as http:
+            om_ok, om_ms, om_det = await OpenMeteoClient(http).health_check()
+            checks.append({
+                "service": "Open-Meteo (Погода и ветер)",
+                "status": "OK" if om_ok else "WARN",
+                "latency_ms": om_ms,
+                "details": om_det,
+            })
+            ce_ok, ce_ms, ce_det = await ClubEloClient(http).health_check()
+            checks.append({
+                "service": "ClubElo API (Ансамбль Elo)",
+                "status": "OK" if ce_ok else "WARN",
+                "latency_ms": ce_ms,
+                "details": ce_det,
+            })
+            fd_ok, fd_ms, fd_det = await FootballDataClient(http).health_check()
+            checks.append({
+                "service": "Football-Data.co.uk (Pinnacle CLV)",
+                "status": "OK" if fd_ok else "WARN",
+                "latency_ms": fd_ms,
+                "details": fd_det,
+            })
+            sh_ok, sh_ms, sh_det = await SharpOddsClient(http, settings.the_odds_api_key, settings.oddspapi_api_key).health_check()
+            checks.append({
+                "service": "The Odds API (Sharp vs Soft Pinnacle)",
+                "status": "OK" if sh_ok else ("SKIP" if not (settings.the_odds_api_key.strip() or settings.oddspapi_api_key.strip()) else "WARN"),
+                "latency_ms": sh_ms,
+                "details": sh_det,
             })
 
         checks.append({

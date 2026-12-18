@@ -307,6 +307,13 @@ def estimate_expected_goals_v3(
     neutral_ground: bool = False,
     league_avg_home_goals: float = 1.48,
     league_avg_away_goals: float = 1.18,
+    open_meteo_weather: dict | None = None,
+    home_clubelo: float | None = None,
+    away_clubelo: float | None = None,
+    home_fatigue: dict | None = None,
+    away_fatigue: dict | None = None,
+    two_leg_context: dict | None = None,
+    referee_profile: dict | None = None,
 ) -> tuple[float, float, list[str]]:
     """
     Усиленный расчёт ожидаемых голов v3.0 на базе Bzzoiro API v2:
@@ -351,9 +358,12 @@ def estimate_expected_goals_v3(
             lam_h *= 1.12
             lam_a *= 0.89
 
-        # Поправка на глобальный рейтинг Elo (особенно важна для еврокубков/разных лиг)
-        g_h = hr.get("global_rating")
-        g_a = ar.get("global_rating")
+        # Поправка на ансамбль Elo (Bzzoiro global_rating + ClubElo)
+        b_h, b_a = hr.get("global_rating"), ar.get("global_rating")
+        g_h = (0.60 * float(b_h) + 0.40 * float(home_clubelo)) if (b_h is not None and home_clubelo is not None) else (b_h if b_h is not None else home_clubelo)
+        g_a = (0.60 * float(b_a) + 0.40 * float(away_clubelo)) if (b_a is not None and away_clubelo is not None) else (b_a if b_a is not None else away_clubelo)
+        if b_h is not None and home_clubelo is not None and b_a is not None and away_clubelo is not None:
+            factors.append(f"Ансамбль Elo (Bzz+ClubElo): {round(g_h)} vs {round(g_a)}")
         if g_h is not None and g_a is not None:
             home_elo_bonus = 0.0 if neutral_ground else 65.0
             diff = max(-450.0, min(450.0, (float(g_h) + home_elo_bonus) - float(g_a)))
@@ -413,8 +423,15 @@ def estimate_expected_goals_v3(
         lam_h *= a_def_m
         factors.append(f"Потери гостей ({a_inj.get('missing_count', 0)} игр., ~{a_inj.get('missing_share_pct', 0)}%): атака {round((a_att_m-1)*100,1)}%")
 
-    # 5. Погодный фактор (дождь/снег снижают xG)
-    if weather_code == 3:
+    # 5. Погодный фактор: Open-Meteo (ветер/ливень/мороз) приоритетнее грубого кода Bzzoiro
+    if isinstance(open_meteo_weather, dict) and (open_meteo_weather.get("wind_ms") is not None or open_meteo_weather.get("precip_mm") is not None or open_meteo_weather.get("temp_c") is not None):
+        from collectors.open_meteo import compute_weather_xg_adjustment
+        w_mult, w_notes = compute_weather_xg_adjustment(open_meteo_weather)
+        if w_mult < 0.999:
+            lam_h *= w_mult
+            lam_a *= w_mult
+            factors.extend(w_notes)
+    elif weather_code == 3:
         lam_h *= 0.96
         lam_a *= 0.96
         factors.append("Дождь (−4% к ожидаемым голам)")
@@ -426,6 +443,37 @@ def estimate_expected_goals_v3(
         lam_h *= 0.88
         lam_a *= 0.88
         factors.append("Экстремальная погода (−12% к голам)")
+
+    # 6. Индекс усталости (отдых / плотность календаря за 14д / перелёт)
+    if isinstance(home_fatigue, dict) and home_fatigue.get("xg_mult"):
+        hm = float(home_fatigue["xg_mult"])
+        if abs(hm - 1.0) >= 0.01:
+            lam_h *= hm
+            if hm < 1.0:
+                lam_a *= min(1.04, 1.0 + (1.0 - hm) * 0.5)
+                factors.append(f"Усталость хозяев ({home_fatigue.get('days_rest')}д отдыха, {home_fatigue.get('matches_14d')} игр/14д)")
+    if isinstance(away_fatigue, dict) and away_fatigue.get("xg_mult"):
+        am = float(away_fatigue["xg_mult"])
+        if abs(am - 1.0) >= 0.01:
+            lam_a *= am
+            if am < 1.0:
+                lam_h *= min(1.04, 1.0 + (1.0 - am) * 0.5)
+                factors.append(f"Усталость гостей ({away_fatigue.get('days_rest')}д отдыха, {away_fatigue.get('matches_14d')} игр/14д)")
+
+    # 7. Контекст ответного матча плей-офф (счёт 1-й игры)
+    if isinstance(two_leg_context, dict):
+        lm_h = float(two_leg_context.get("home_mult") or 1.0)
+        lm_a = float(two_leg_context.get("away_mult") or 1.0)
+        if abs(lm_h - 1.0) >= 0.01 or abs(lm_a - 1.0) >= 0.01:
+            lam_h *= lm_h
+            lam_a *= lm_a
+            factors.append(str(two_leg_context.get("note") or "Ответный матч плей-офф"))
+
+    # 8. Профиль строгого арбитра (риск пенальти и удалений -> лёгкий сдвиг к верху)
+    if isinstance(referee_profile, dict) and referee_profile.get("is_strict"):
+        lam_h *= 1.02
+        lam_a *= 1.02
+        factors.append(f"Строгий судья {referee_profile.get('name')} (ЖК: {referee_profile.get('avg_yellow')}, КК: {referee_profile.get('avg_red')})")
 
     return round(max(0.25, min(3.70, lam_h)), 4), round(max(0.20, min(3.30, lam_a)), 4), factors
 
@@ -480,3 +528,109 @@ def evaluate_polymarket_alignment(
         "open_interest": round(oi, 1),
         "agrees": agrees,
     }
+
+
+def compute_extended_and_combo_markets(
+    lambda_home: float,
+    lambda_away: float,
+    rho: float = -0.09,
+    market_odds: dict[str, dict[str, float]] | None = None,
+    bzz_prediction: dict | None = None,
+    max_goals: int = 8,
+) -> dict:
+    """
+    Рассчитывает расширенные и комбинированные рынки напрямую из 81-клеточной матрицы
+    Диксона-Коулза + прогноза угловых Bzzoiro:
+    - Double Chance (1X, 12, X2) и Draw No Bet (Фора 0) с EV%, если есть кэфы БК
+    - Комбо-рынки: П1+ТБ2.5, П2+ТБ2.5, П1+ТМ2.5, П2+ТМ2.5, 1X+ОЗ, X2+ОЗ, сухая победа, ОЗ+ТБ2.5, гол в 1-м тайме
+    - Угловые (ТБ 8.5 / 9.5 / 10.5) из /events/{id}/prediction/
+    """
+    matrix: dict[tuple[int, int], float] = {}
+    total = 0.0
+    for hg in range(max_goals + 1):
+        ph = _poisson_pmf(hg, lambda_home)
+        for ag in range(max_goals + 1):
+            pa = _poisson_pmf(ag, lambda_away)
+            tau = _dixon_coles_tau(hg, ag, lambda_home, lambda_away, rho=rho)
+            p = ph * pa * tau
+            matrix[(hg, ag)] = p
+            total += p
+    for k in matrix:
+        matrix[k] /= max(total, 1e-9)
+
+    p_h = sum(p for (h, a), p in matrix.items() if h > a)
+    p_d = sum(p for (h, a), p in matrix.items() if h == a)
+    p_a = sum(p for (h, a), p in matrix.items() if h < a)
+
+    odds_all = market_odds or {}
+    dc_odds = odds_all.get("DC") or {}
+    dnb_odds = odds_all.get("DNB") or {}
+
+    def _mk_row(label: str, prob: float, bk_odds: float | None = None, code: str = "") -> dict:
+        p = max(0.005, min(0.995, float(prob)))
+        fair = round(1.0 / p, 2)
+        ev = round((p * float(bk_odds) - 1.0) * 100.0, 2) if (bk_odds and float(bk_odds) > 1.01) else None
+        return {
+            "code": code,
+            "label": label,
+            "prob_pct": round(p * 100.0, 1),
+            "fair_odds": fair,
+            "bookie_odds": round(float(bk_odds), 3) if bk_odds else None,
+            "ev_pct": ev,
+        }
+
+    # 1. Double Chance & Draw No Bet
+    non_draw = max(1e-6, p_h + p_a)
+    extended = [
+        _mk_row("1X (Хозяева не проиграют)", p_h + p_d, dc_odds.get("1X"), "DC:1X"),
+        _mk_row("12 (Без ничьей)", p_h + p_a, dc_odds.get("12"), "DC:12"),
+        _mk_row("X2 (Гости не проиграют)", p_a + p_d, dc_odds.get("X2"), "DC:X2"),
+        _mk_row("Фора 0 — Хозяева (DNB 1)", p_h / non_draw, dnb_odds.get("HOME"), "DNB:HOME"),
+        _mk_row("Фора 0 — Гости (DNB 2)", p_a / non_draw, dnb_odds.get("AWAY"), "DNB:AWAY"),
+    ]
+
+    # 2. Combo Markets (из матрицы 81 счёта)
+    p_h_o25 = sum(p for (h, a), p in matrix.items() if h > a and (h + a) >= 3)
+    p_a_o25 = sum(p for (h, a), p in matrix.items() if a > h and (h + a) >= 3)
+    p_h_u25 = sum(p for (h, a), p in matrix.items() if h > a and (h + a) <= 2)
+    p_a_u25 = sum(p for (h, a), p in matrix.items() if a > h and (h + a) <= 2)
+    p_1x_btts = sum(p for (h, a), p in matrix.items() if h >= a and h >= 1 and a >= 1)
+    p_x2_btts = sum(p for (h, a), p in matrix.items() if a >= h and h >= 1 and a >= 1)
+    p_h_wtn = sum(p for (h, a), p in matrix.items() if h > 0 and a == 0)
+    p_a_wtn = sum(p for (h, a), p in matrix.items() if a > 0 and h == 0)
+    p_btts_o25 = sum(p for (h, a), p in matrix.items() if h >= 1 and a >= 1 and (h + a) >= 3)
+    # 1-й тайм исторически ~44% голов матча: P(гол в 1Т) = 1 - exp(-0.44 * (lam_h + lam_a))
+    p_1h_goal = 1.0 - math.exp(-0.44 * max(0.2, lambda_home + lambda_away))
+
+    combos = [
+        _mk_row("Гол в 1-м тайме (ТБ 0.5 1Т)", p_1h_goal, None, "1H:O05"),
+        _mk_row("Обе забьют + ТБ 2.5", p_btts_o25, None, "COMBO:BTTS_O25"),
+        _mk_row("П1 и ТБ 2.5", p_h_o25, None, "COMBO:H_O25"),
+        _mk_row("П2 и ТБ 2.5", p_a_o25, None, "COMBO:A_O25"),
+        _mk_row("П1 и ТМ 2.5", p_h_u25, None, "COMBO:H_U25"),
+        _mk_row("П2 и ТМ 2.5", p_a_u25, None, "COMBO:A_U25"),
+        _mk_row("1X и Обе забьют", p_1x_btts, None, "COMBO:1X_BTTS"),
+        _mk_row("X2 и Обе забьют", p_x2_btts, None, "COMBO:X2_BTTS"),
+        _mk_row("Победа хозяев всухую", p_h_wtn, None, "WTN:HOME"),
+        _mk_row("Победа гостей всухую", p_a_wtn, None, "WTN:AWAY"),
+    ]
+
+    # 3. Corners (из Bzzoiro /events/{id}/prediction/ -> markets.corners)
+    corners: list[dict] = []
+    c_blk = ((bzz_prediction or {}).get("markets") or {}).get("corners") if isinstance(bzz_prediction, dict) else None
+    if isinstance(c_blk, dict):
+        for key, lbl in (
+            ("prob_over_85", "Угловые ТБ 8.5"),
+            ("prob_over_95", "Угловые ТБ 9.5"),
+            ("prob_over_105", "Угловые ТБ 10.5"),
+        ):
+            val = c_blk.get(key)
+            if val is not None:
+                try:
+                    p_c = float(val) / 100.0 if float(val) > 1.0 else float(val)
+                    if 0.02 <= p_c <= 0.98:
+                        corners.append(_mk_row(lbl, p_c, None, f"CORNERS:{key}"))
+                except (TypeError, ValueError):
+                    pass
+
+    return {"extended": extended, "combos": combos, "corners": corners}

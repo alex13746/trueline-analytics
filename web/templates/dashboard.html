@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Stats v3.4 — Футбольная аналитика</title>
+  <title>TrueLine Stats v3.6 — Футбольная аналитика</title>
   <style>
     :root {
       --bg:#f2f4f7;
@@ -501,7 +501,7 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
-      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.4</span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.6</span>
       <span id="hdr-mode" class="hdr-pill green">...</span>
       <span id="hdr-provider" class="hdr-pill">API: ...</span>
     </div>
@@ -904,8 +904,71 @@
           <label class="f">Прогрев (туров) <button type="button" class="tip-btn" data-tip="warmup">?</button>
             <input id="bt-min-m" type="number" value="5" min="2" max="15" style="width:85px;" />
           </label>
-          <button id="btn-bt-sstats" class="btn btn-primary" onclick="runSstatsBacktest(this)">Запустить проверку сезона</button>
-          <button class="btn" onclick="runDemoBacktest()">Демо-сезон (офлайн)</button>
+          <button id="btn-bt-sstats" class="btn btn-primary" onclick="runSstatsBacktest(this)">Проверить по SStats</button>
+          <button class="btn" onclick="runDemoBacktest()">Демо-сезон</button>
+        </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border-strong);display:flex;flex-wrap:wrap;gap:10px;align-items:end;">
+          <label class="f">Pinnacle CLV сезон (Football-Data.co.uk) <button type="button" class="tip-btn" data-tip="pinnacle_bt">?</button>
+            <select id="bt-fd-season">
+              <option value="2526" selected>2025/26 (текущий)</option>
+              <option value="2425">2024/25 (полный)</option>
+              <option value="2324">2023/24 (полный)</option>
+              <option value="2223">2022/23 (полный)</option>
+            </select>
+          </label>
+          <label class="f">Дивизионы
+            <select id="bt-fd-scope">
+              <optgroup label="Пакеты лиг">
+                <option value="TOP5" selected>Топ-5 Европы (АПЛ/Ла Лига/Серия А/БЛ/Л1)</option>
+                <option value="TOP4_NOBL">Топ-4 без Бундеслиги</option>
+                <option value="ALL_EUROPE">Европа Топ-11 (вкл. Бельгия/Турция/Шотландия)</option>
+                <option value="WORLD_EXTRA">Мир и РФ Топ-11 (РПЛ/Бразилия/Аргентина/МЛС/Япония...)</option>
+              </optgroup>
+              <optgroup label="Европа (22 лиги)">
+                <option value="E0">England • Premier League (E0)</option>
+                <option value="E1">England • Championship (E1)</option>
+                <option value="E2">England • League One (E2)</option>
+                <option value="E3">England • League Two (E3)</option>
+                <option value="EC">England • National League (EC)</option>
+                <option value="SC0">Scotland • Premiership (SC0)</option>
+                <option value="SC1">Scotland • Championship (SC1)</option>
+                <option value="SC2">Scotland • League One (SC2)</option>
+                <option value="SC3">Scotland • League Two (SC3)</option>
+                <option value="D1">Germany • Bundesliga (D1)</option>
+                <option value="D2">Germany • 2. Bundesliga (D2)</option>
+                <option value="I1">Italy • Serie A (I1)</option>
+                <option value="I2">Italy • Serie B (I2)</option>
+                <option value="SP1">Spain • La Liga (SP1)</option>
+                <option value="SP2">Spain • Segunda (SP2)</option>
+                <option value="F1">France • Ligue 1 (F1)</option>
+                <option value="F2">France • Ligue 2 (F2)</option>
+                <option value="N1">Netherlands • Eredivisie (N1)</option>
+                <option value="B1">Belgium • Jupiler Pro League (B1)</option>
+                <option value="P1">Portugal • Liga Portugal (P1)</option>
+                <option value="T1">Turkey • Süper Lig (T1)</option>
+                <option value="G1">Greece • Super League (G1)</option>
+              </optgroup>
+              <optgroup label="Мир и Россия (16 лиг)">
+                <option value="RUS">🇷🇺 Russia • РПЛ (RUS)</option>
+                <option value="BRA">Brazil • Serie A (BRA)</option>
+                <option value="ARG">Argentina • Primera (ARG)</option>
+                <option value="USA">USA • MLS (USA)</option>
+                <option value="MEX">Mexico • Liga MX (MEX)</option>
+                <option value="JPN">Japan • J1 League (JPN)</option>
+                <option value="CHN">China • Super League (CHN)</option>
+                <option value="AUT">Austria • Bundesliga (AUT)</option>
+                <option value="SWZ">Switzerland • Super League (SWZ)</option>
+                <option value="DNK">Denmark • Superliga (DNK)</option>
+                <option value="NOR">Norway • Eliteserien (NOR)</option>
+                <option value="SWE">Sweden • Allsvenskan (SWE)</option>
+                <option value="POL">Poland • Ekstraklasa (POL)</option>
+                <option value="ROU">Romania • Liga 1 (ROU)</option>
+                <option value="FIN">Finland • Veikkausliiga (FIN)</option>
+                <option value="IRL">Ireland • Premier Division (IRL)</option>
+              </optgroup>
+            </select>
+          </label>
+          <button id="btn-bt-fd" class="btn btn-primary" style="background:#0284c7;border-color:#0284c7;" onclick="runFootballDataBacktest(this)">Проверить против Pinnacle Closing (CLV)</button>
         </div>
 
         <div id="backtest-result" class="hidden" style="margin-top:16px;">
@@ -969,8 +1032,8 @@
       </div>
     </section>
     <footer style="margin-top:26px;padding:12px 6px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-      <span>TrueLine Stats v3.4 · Статистический анализ футбола и Proof-of-Truth</span>
-      <span>Источник открытых данных РФ (CC BY 4.0): <a href="https://footbolno.ru/otkrytye-dannye" target="_blank" rel="noopener" style="color:var(--green-txt);font-weight:700;">footbolno.ru</a></span>
+      <span>TrueLine Stats v3.6 · Статистический анализ футбола и Proof-of-Truth</span>
+      <span>Открытые данные (CC BY 4.0): Open-Meteo, ClubElo, Football-Data, РФ — <a href="https://footbolno.ru/otkrytye-dannye" target="_blank" rel="noopener" style="color:var(--green-txt);font-weight:700;">footbolno.ru</a></span>
     </footer>
   </main>
 
@@ -1128,6 +1191,38 @@
       backtest: {
         t: 'Проверка на прошлых сезонах',
         b: 'Модель идёт по календарю прошлого сезона строго по порядку и не знает будущих результатов. Честный способ проверить формулу на истории.'
+      },
+      avg_positions: {
+        t: 'Средние позиции игроков (тактика)',
+        b: 'Показывает среднюю точку на поле, где каждый футболист касался мяча в матче. Размер круга зависит от числа касаний. Помогает увидеть реальную схему, высоту обороны и перекосы флангов.'
+      },
+      heatmap: {
+        t: 'Тепловая карта касаний (Heatmap)',
+        b: 'Показывает зоны поля, в которых выбранный игрок чаще всего встречался с мячом. Доступна через несколько часов после завершения матчей ведущих турниров.'
+      },
+      combo_markets: {
+        t: 'Комбо-рынки, Фора 0, 1-й тайм и Угловые',
+        b: 'Рассчитываются напрямую из полной матрицы 81 точного счёта Диксона-Коулза (без лишних допущений), а угловые берутся из отдельной модели угловых Bzzoiro.'
+      },
+      transfer_routes: {
+        t: 'Трансферные маршруты клуба',
+        b: 'Клубы-партнёры, с которыми данная команда чаще всего совершает переходы и аренды (учитываются только реальные клубы без свободных агентов).'
+      },
+      pinnacle_bt: {
+        t: 'Проверка против Pinnacle Closing Line',
+        b: 'Football-Data.co.uk хранит реальные коэффициенты закрытия Pinnacle (PSCH/PSCD/PSCA) — самой точной букмекерской линии мира. Этот тест считает честный CLV% вашей модели на истории без подглядывания.'
+      },
+      fatigue: {
+        t: 'Индекс усталости и перелёт',
+        b: 'Учитывает дни отдыха с последнего матча, плотность календаря за 14 дней и дистанцию выездного перелёта. При перегрузе (≤3 дня отдыха и 4+ игры за 2 недели) модель автоматически снижает ожидаемые голы команды.'
+      },
+      referee_strict: {
+        t: 'Профиль судьи (строгий арбитр)',
+        b: 'Если судья в среднем показывает ≥4.7 жёлтых или ≥0.25 красных карточек за матч, возрастает риск удалений и пенальти. Кликните по имени арбитра, чтобы открыть его полную статистику.'
+      },
+      clubelo: {
+        t: 'Ансамбль из 3 рейтингов (Bzzoiro + ClubElo)',
+        b: 'Объединяет рейтинг Bzzoiro (420 000 матчей) с независимым европейским рейтингом ClubElo (история с 1939 года), чтобы сгладить перекосы одного источника.'
       },
       transfers_hub: {
         t: 'Трансферный центр и баланс',
@@ -1715,7 +1810,7 @@
             : '<span class="badge">Нет перевеса</span>';
           const streaksHtml = (m.streaks || []).slice(0,2).map(st=>`<span class="streak-tag">${st}</span>`).join('') || '<span style="color:var(--muted)">—</span>';
           const lowTag = m.low_data ? ` <span class="badge warn" title="Загружено игр: Д ${m.home_matches_played} / Г ${m.away_matches_played}">Мало данных (${m.home_matches_played}/${m.away_matches_played})</span>` : '';
-          const extraTags = (m.derby ? ' <span class="badge err" style="font-size:10px;padding:1px 5px;">ДЕРБИ</span>' : '') + (m.has_polymarket ? ' <span class="badge info" style="font-size:10px;padding:1px 5px;">PM</span>' : '');
+          const extraTags = (m.derby ? ' <span class="badge err" style="font-size:10px;padding:1px 5px;">ДЕРБИ</span>' : '') + (m.has_polymarket ? ' <span class="badge info" style="font-size:10px;padding:1px 5px;">PM</span>' : '') + (m.sharp_agrees ? ' <span class="badge ok" style="font-size:10px;padding:1px 5px;" title="Подтверждено резкой линией Pinnacle">Pin✓</span>' : '') + (m.weather_short ? ` <span class="badge" style="font-size:10px;padding:1px 5px;" title="Погода на час старта (Open-Meteo)">🌦 ${m.weather_short}</span>` : '');
           html += `<tr class="clickable" onclick="openMatchModal(${m.id})">
             <td class="mono" style="color:var(--muted);font-size:12px;">${m.kickoff_msk}</td>
             <td>
@@ -2062,6 +2157,98 @@
         </svg>`;
     }
 
+    // ---------- AVERAGE POSITIONS & PLAYER TOUCH HEATMAP SVGs (v3.6) ----------
+    let currentAvgPosCache = null;
+    let currentAvgPosMode = 'both'; // both | home | away
+    let currentHeatmapsCache = [];
+
+    function setAvgPosMode(mode){
+      currentAvgPosMode = mode;
+      ['both','home','away'].forEach(k=>{
+        const b = document.getElementById('btn-avgpos-'+k);
+        if(b) b.className = (k === mode) ? 'btn btn-primary' : 'btn';
+      });
+      const box = document.getElementById('avgpos-svg-box');
+      if(box && currentAvgPosCache){
+        const m = currentModalMatchMeta || {home_team:'Хозяева', away_team:'Гости'};
+        box.innerHTML = renderAvgPositionsSvg(currentAvgPosCache, m.home_team, m.away_team, currentAvgPosMode);
+      }
+    }
+
+    function renderAvgPositionsSvg(avgPos, homeName, awayName, mode='both'){
+      const hArr = (avgPos && avgPos.home) || [];
+      const aArr = (avgPos && avgPos.away) || [];
+      if(!hArr.length && !aArr.length){
+        return '<div style="font-size:12.5px;color:var(--muted);padding:12px;background:#f8fafc;border-radius:8px;">Средние позиции игроков появятся во время или после завершения матча.</div>';
+      }
+      const w = 620, h = 360, px = 22, py = 16, pw = w - px*2, ph = h - py*2;
+      const drawNodes = (arr, isHome) => arr.map(p=>{
+        const sx = isHome ? (px + (p.x / 100) * pw) : (px + ((100 - p.x) / 100) * pw);
+        const sy = isHome ? (py + (p.y / 100) * ph) : (py + ((100 - p.y) / 100) * ph);
+        const r = Math.min(16, Math.max(8, 7 + Math.sqrt(Number(p.n || 10)) * 1.1));
+        const fill = isHome ? '#16a34a' : '#0284c7';
+        const shortName = String(p.name || '?').split(' ').slice(-1)[0].slice(0, 12);
+        return `<g>
+          <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r.toFixed(1)}" fill="${fill}" fill-opacity="0.92" stroke="#fff" stroke-width="2"><title>${p.name} (${p.pos}, касаний: ${p.n})</title></circle>
+          <text x="${sx.toFixed(1)}" y="${(sy+3.5).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="800">${p.pos || ''}</text>
+          <text x="${sx.toFixed(1)}" y="${(sy+r+11).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" style="text-shadow:0 1px 2px rgba(0,0,0,.85);">${shortName}</text>
+        </g>`;
+      }).join('');
+
+      const nodes = (mode !== 'away' ? drawNodes(hArr, true) : '') + (mode !== 'home' ? drawNodes(aArr, false) : '');
+      return `
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+          <span style="color:var(--green-txt);">● ${homeName} (атака →)</span>
+          <span style="color:var(--muted);">Размер круга = кол-во касаний</span>
+          <span style="color:var(--blue-txt);">● ${awayName} (← атака)</span>
+        </div>
+        <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;border-radius:10px;border:1px solid #166534;background:#166534;">
+          <rect x="${px}" y="${py}" width="${pw}" height="${ph}" fill="#15803d" stroke="rgba(255,255,255,.55)" stroke-width="1.5" />
+          <line x1="${w/2}" y1="${py}" x2="${w/2}" y2="${py+ph}" stroke="rgba(255,255,255,.45)" stroke-width="1.3" />
+          <circle cx="${w/2}" cy="${h/2}" r="42" fill="none" stroke="rgba(255,255,255,.45)" stroke-width="1.3" />
+          <rect x="${px}" y="${h/2 - 78}" width="82" height="156" fill="none" stroke="rgba(255,255,255,.45)" stroke-width="1.3" />
+          <rect x="${px+pw-82}" y="${h/2 - 78}" width="82" height="156" fill="none" stroke="rgba(255,255,255,.45)" stroke-width="1.3" />
+          ${nodes}
+        </svg>`;
+    }
+
+    function renderSelectedHeatmap(idx){
+      const box = document.getElementById('heatmap-svg-box');
+      const hm = currentHeatmapsCache[Number(idx)];
+      if(!box || !hm) return;
+      const w = 620, h = 360, px = 22, py = 16, pw = w - px*2, ph = h - py*2;
+      const isAway = hm.side === 'away';
+      const blobs = (hm.points || []).map(pt=>{
+        const x = isAway ? (px + ((100 - pt[0]) / 100) * pw) : (px + (pt[0] / 100) * pw);
+        const y = isAway ? (py + ((100 - pt[1]) / 100) * ph) : (py + (pt[1] / 100) * ph);
+        return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="20" fill="url(#hmGrad)" opacity="0.34" />`;
+      }).join('');
+      const dots = (hm.points || []).map(pt=>{
+        const x = isAway ? (px + ((100 - pt[0]) / 100) * pw) : (px + (pt[0] / 100) * pw);
+        const y = isAway ? (py + ((100 - pt[1]) / 100) * ph) : (py + (pt[1] / 100) * ph);
+        return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="#fef08a" opacity="0.65" />`;
+      }).join('');
+
+      box.innerHTML = `
+        <div style="font-size:12px;color:var(--text-2);margin-bottom:6px;"><b>${hm.name}</b> · Минут: <b>${hm.minutes}'</b> · Касаний на карте: <b>${hm.touches}</b></div>
+        <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;border-radius:10px;border:1px solid #166534;background:#14532d;">
+          <defs>
+            <radialGradient id="hmGrad">
+              <stop offset="0%" stop-color="#ef4444" stop-opacity="0.95" />
+              <stop offset="45%" stop-color="#facc15" stop-opacity="0.55" />
+              <stop offset="100%" stop-color="#22c55e" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+          <rect x="${px}" y="${py}" width="${pw}" height="${ph}" fill="#15803d" stroke="rgba(255,255,255,.55)" stroke-width="1.5" />
+          <line x1="${w/2}" y1="${py}" x2="${w/2}" y2="${py+ph}" stroke="rgba(255,255,255,.4)" stroke-width="1.3" />
+          <circle cx="${w/2}" cy="${h/2}" r="42" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="1.3" />
+          <rect x="${px}" y="${h/2 - 78}" width="82" height="156" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="1.3" />
+          <rect x="${px+pw-82}" y="${h/2 - 78}" width="82" height="156" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="1.3" />
+          ${blobs}
+          ${dots}
+        </svg>`;
+    }
+
     function buildXgTimelineSvg(xgt, homeName, awayName){
       if(!xgt || xgt.length < 2) return '';
       const w = 680, h = 140, padL = 36, padR = 14, padT = 14, padB = 22;
@@ -2157,7 +2344,37 @@
         ${buildMomentumSvg(c.momentum, m.home_team, m.away_team)}
         ${buildXgTimelineSvg(c.xg_timeline, m.home_team, m.away_team)}
       </div>`;
+      currentAvgPosCache = c.average_positions || {home:[], away:[]};
+      currentAvgPosMode = 'both';
+      if((currentAvgPosCache.home || []).length || (currentAvgPosCache.away || []).length){
+        statsHtml += `<div class="card">
+          <div class="card-hdr">
+            <div class="card-title">Средние позиции игроков (тактика) <button type="button" class="tip-btn" data-tip="avg_positions">?</button></div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button id="btn-avgpos-both" class="btn btn-primary" style="padding:4px 9px;font-size:11.5px;" onclick="setAvgPosMode('both')">Обе команды</button>
+              <button id="btn-avgpos-home" class="btn" style="padding:4px 9px;font-size:11.5px;" onclick="setAvgPosMode('home')">${m.home_team}</button>
+              <button id="btn-avgpos-away" class="btn" style="padding:4px 9px;font-size:11.5px;" onclick="setAvgPosMode('away')">${m.away_team}</button>
+            </div>
+          </div>
+          <div id="avgpos-svg-box">${renderAvgPositionsSvg(currentAvgPosCache, m.home_team, m.away_team, 'both')}</div>
+        </div>`;
+      }
+
+      currentHeatmapsCache = c.heatmaps || [];
+      if(currentHeatmapsCache.length){
+        statsHtml += `<div class="card">
+          <div class="card-hdr">
+            <div class="card-title">Тепловая карта касаний игрока (Heatmap) <button type="button" class="tip-btn" data-tip="heatmap">?</button></div>
+            <select onchange="renderSelectedHeatmap(this.value)" style="max-width:250px;">
+              ${currentHeatmapsCache.map((hm, i)=>`<option value="${i}">${hm.side==='home'?'🟢 ':hm.side==='away'?'🔵 ':''}${hm.name} (${hm.touches} кас.)</option>`).join('')}
+            </select>
+          </div>
+          <div id="heatmap-svg-box"></div>
+        </div>`;
+      }
+
       document.getElementById('mm-panel-stats').innerHTML = statsHtml;
+      if(currentHeatmapsCache.length) renderSelectedHeatmap(0);
 
       // 2) LINEUPS (Confirmed or AI-Predicted XI + Bench + Unavailable)
       const luObj = c.lineups;
@@ -2358,7 +2575,14 @@
         ? `<div class="warn-banner">⚠️ <b>Мало данных по этим командам</b> (в базе загружено игр: ${m.home_matches_played} у хозяев и ${m.away_matches_played} у гостей). Прогноз ориентировочный.</div>`
         : '';
 
-      const verdictHtml = `
+      const twoLegBanner = (ctx.two_leg && ctx.two_leg.note)
+        ? `<div class="warn-banner" style="background:#eff6ff;border-color:#93c5fd;border-left-color:#0284c7;color:#0c4a6e;">🏆 <b>Двухматчевое противостояние:</b> ${ctx.two_leg.note}</div>`
+        : '';
+      const lineupAlertBanner = (ctx.lineup_alert && ctx.lineup_alert.summary)
+        ? `<div class="verdict-banner" style="background:#fefce8;border-color:#fde047;border-left-color:#eab308;color:#713f12;">📋 <b>Автопересчёт по официальным составам (${ctx.lineup_alert.checked_at}):</b> ${ctx.lineup_alert.summary}${ctx.lineup_alert.signal ? '<div style="margin-top:3px;font-weight:700;">'+ctx.lineup_alert.signal+'</div>' : ''}</div>`
+        : '';
+
+      const verdictHtml = twoLegBanner + lineupAlertBanner + `
         <div class="verdict-banner">
           <div style="font-weight:800;color:var(--green-txt);margin-bottom:3px;">Главный вывод модели</div>
           <div>По расчёту ${favText}. Ожидаемая результативность: <b>~${totLam} гола</b> за матч.</div>
@@ -2393,9 +2617,32 @@
       const ctxTags = [];
       if(ctx.derby) ctxTags.push('<span class="badge err">🔥 ДЕРБИ</span>');
       if(ctx.neutral_ground) ctxTags.push('<span class="badge warn">Нейтральное поле</span>');
-      if(ctx.weather && ctx.weather.description){
-        const tStr = ctx.weather.temp_c !== null && ctx.weather.temp_c !== undefined ? `, ${ctx.weather.temp_c}°C` : '';
-        ctxTags.push(`<span class="badge info">Погода: ${ctx.weather.description}${tStr}</span>`);
+      if(ctx.weather && (ctx.weather.description || ctx.weather.temp_c !== undefined)){
+        const tStr = ctx.weather.temp_c !== null && ctx.weather.temp_c !== undefined ? ` ${ctx.weather.temp_c}°C` : '';
+        const wStr = ctx.weather.wind_ms !== null && ctx.weather.wind_ms !== undefined ? `, ветер ${ctx.weather.wind_ms} м/с` : '';
+        const pStr = ctx.weather.precip_mm && Number(ctx.weather.precip_mm) > 0 ? `, осадки ${ctx.weather.precip_mm} мм` : '';
+        const isWindy = ctx.weather.wind_ms && Number(ctx.weather.wind_ms) >= 9.0;
+        ctxTags.push(`<span class="badge ${isWindy ? 'warn' : 'info'}">🌦 ${ctx.weather.description || 'Погода'}${tStr}${wStr}${pStr}</span>`);
+      }
+      if(ctx.referee_profile && ctx.referee_profile.name){
+        const rp = ctx.referee_profile;
+        const rCls = rp.is_strict ? 'err' : 'info';
+        const statTxt = rp.avg_yellow !== null ? ` (ЖК ${rp.avg_yellow}${rp.avg_red !== null ? ', КК '+rp.avg_red : ''})` : '';
+        ctxTags.push(`<span class="badge ${rCls}" style="cursor:pointer;" onclick="if(${rp.id || 0}) openRefereeProfile(${rp.id || 0})">🟨 Судья: <u>${rp.name}</u>${statTxt}${rp.is_strict ? ' · СТРОГИЙ' : ''}</span>`);
+      }
+      const ce = ctx.clubelo || {};
+      if(ce.home || ce.away){
+        ctxTags.push(`<span class="badge">ClubElo: <b>${ce.home ? Math.round(ce.home) : '—'}</b> vs <b>${ce.away ? Math.round(ce.away) : '—'}</b></span>`);
+      }
+      const fat = ctx.fatigue || {};
+      if(fat.home){
+        const fh = fat.home;
+        ctxTags.push(`<span class="badge ${fh.score>=55?'warn':'ok'}">⚡ ${m.home_team}: ${fh.label} (${fh.days_rest}д отд., ${fh.matches_14d} игр/14д)</span>`);
+      }
+      if(fat.away){
+        const fa = fat.away;
+        const trv = fa.travel_km ? `, ✈ ${fa.travel_km} км` : '';
+        ctxTags.push(`<span class="badge ${fa.score>=55?'warn':'ok'}">⚡ ${m.away_team}: ${fa.label} (${fa.days_rest}д отд., ${fa.matches_14d} игр/14д${trv})</span>`);
       }
       if(ctx.venue && ctx.venue.name) ctxTags.push(`<span class="badge">Стадион: ${ctx.venue.name}</span>`);
       if(ctx.home_coach && ctx.home_coach.name) ctxTags.push(`<span class="badge" style="cursor:pointer;" onclick="if(${ctx.home_coach.id || 0}) openManagerProfile(${ctx.home_coach.id || 0})">Тренер Д: <u>${ctx.home_coach.name}</u>${ctx.home_coach.tactical_profile ? ' ('+ctx.home_coach.tactical_profile+')' : ''}</span>`);
@@ -2442,7 +2689,7 @@
                 <td class="mono">${mk.polymarket_pct !== null ? (mk.polymarket_agrees ? '<span class="badge ok">'+mk.polymarket_pct+'% ✓</span>' : mk.polymarket_pct+'%') : '—'}</td>
                 <td class="mono" style="color:var(--muted);">${mk.bzz_benchmark_pct !== null ? mk.bzz_benchmark_pct+'%' : '—'}</td>
                 <td class="mono">${mk.fair_odds}</td>
-                <td class="mono" style="font-weight:700;">${mk.bookie_odds ?? '—'}</td>
+                <td class="mono" style="font-weight:700;">${mk.bookie_odds ?? '—'}${mk.pinnacle_odds ? ` <span class="badge ${mk.sharp_agrees?'ok':''}" style="font-size:10px;padding:1px 4px;" title="Линия Pinnacle">Pin ${mk.pinnacle_odds}</span>` : ''}</td>
                 <td class="mono" style="font-weight:800;color:${mk.ev_pct>=3.5 && mk.ev_pct<=15?'var(--green)':(mk.ev_pct<0?'#dc2626':'var(--muted)')}">${mk.ev_pct !== null ? (mk.ev_pct>0?'+':'')+mk.ev_pct+'%' : '—'}</td>
               </tr>`).join('')}
             </tbody>
@@ -2468,7 +2715,66 @@
         ? (d.news || []).map(n=>`<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;"><span class="badge warn">${n.category}</span> <b>${n.team}</b> (${n.source}): ${n.title}</div>`).join('')
         : '<div style="font-size:12px;color:var(--muted)">Свежих новостей о травмах/ротации по этим командам за 72ч не найдено.</div>';
 
-      document.getElementById('mm-panel-overview').innerHTML = verdictHtml + contextHtml + compareHtml + motHtml + scoresHtml + marketsHtml + `
+      // Расширенные рынки (1X/12/X2, DNB), Комбо-рынки (81 счёт) и Угловые
+      const extM = d.extended_markets || {};
+      const extRows = extM.extended || [];
+      const comboRows = extM.combos || [];
+      const cornerRows = extM.corners || [];
+      const extendedHtml = (extRows.length || comboRows.length || cornerRows.length) ? `
+        <div class="card">
+          <div style="font-weight:800;margin-bottom:10px;">Расширенные рынки, Комбо и Угловые <button type="button" class="tip-btn" data-tip="combo_markets">?</button></div>
+          <div class="grid-2" style="gap:12px;">
+            <div>
+              <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px;text-transform:uppercase;">Двойной шанс и Фора 0 (DNB)</div>
+              <div class="table-wrap"><table>
+                <thead><tr><th>Рынок</th><th>Шанс</th><th>Чест. кэф</th><th>БК / EV</th></tr></thead>
+                <tbody>
+                  ${extRows.map(r=>`<tr>
+                    <td><b>${r.label}</b></td>
+                    <td>${pctPill(r.prob_pct)}</td>
+                    <td class="mono">${r.fair_odds}</td>
+                    <td class="mono">${r.bookie_odds ? `${r.bookie_odds}${r.ev_pct!==null ? ` <span style="font-weight:800;color:${r.ev_pct>=3.5?'var(--green)':(r.ev_pct<0?'#dc2626':'var(--muted)')}">(${r.ev_pct>0?'+':''}${r.ev_pct}%)</span>` : ''}` : '—'}</td>
+                  </tr>`).join('')}
+                </tbody>
+              </table></div>
+              ${cornerRows.length ? `
+                <div style="font-size:12px;font-weight:800;color:var(--muted);margin:12px 0 6px;text-transform:uppercase;">Модель угловых (Bzzoiro)</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  ${cornerRows.map(c=>`<span class="badge info"><b>${c.label}:</b>&nbsp;${c.prob_pct}% (кэф ${c.fair_odds})</span>`).join('')}
+                </div>` : ''}
+            </div>
+            <div>
+              <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px;text-transform:uppercase;">Комбо-рынки и 1-й тайм (из 81 счёта)</div>
+              <div class="table-wrap"><table>
+                <thead><tr><th>Комбинация</th><th>Шанс</th><th>Чест. кэф</th></tr></thead>
+                <tbody>
+                  ${comboRows.map(r=>`<tr>
+                    <td><b>${r.label}</b></td>
+                    <td>${pctPill(r.prob_pct)}</td>
+                    <td class="mono">${r.fair_odds}</td>
+                  </tr>`).join('')}
+                </tbody>
+              </table></div>
+            </div>
+          </div>
+        </div>` : '';
+
+      // ТВ-трансляции (РФ / Мир) и видеообзоры
+      const bcs = ctx.broadcasts || [];
+      const vids = ctx.videos || [];
+      const mediaHtml = (bcs.length || vids.length) ? `
+        <div class="card">
+          <div style="font-weight:800;margin-bottom:8px;">ТВ-трансляции и видеообзоры</div>
+          ${bcs.length ? `<div style="margin-bottom:${vids.length?'10px':'0'};display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <span style="font-size:12px;color:var(--muted);font-weight:700;">Где смотреть:</span>
+            ${bcs.map(b=>`<span class="badge ${b.country==='RU'?'ok':'info'}">📺 ${b.name}${b.country ? ' ('+b.country+')' : ''}</span>`).join('')}
+          </div>` : ''}
+          ${vids.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">
+            ${vids.map(v=>`<a href="${v.url}" target="_blank" rel="noopener" class="btn" style="font-size:12px;padding:6px 10px;">▶ ${v.title} <span style="color:var(--muted);font-weight:500;">(${v.source})</span></a>`).join('')}
+          </div>` : ''}
+        </div>` : '';
+
+      document.getElementById('mm-panel-overview').innerHTML = verdictHtml + contextHtml + mediaHtml + compareHtml + motHtml + scoresHtml + marketsHtml + extendedHtml + `
         <div class="grid-2">
           <div class="card" style="margin:0;"><div style="font-weight:800;margin-bottom:10px;">Движение кэфов (Прогрузы) <button type="button" class="tip-btn" data-tip="steam">?</button></div>${steamCharts}</div>
           <div class="card" style="margin:0;"><div style="font-weight:800;margin-bottom:10px;">Травмы и Новости СМИ (RSS)</div>${injHtml}<div style="font-weight:700;margin:12px 0 6px;font-size:13px;">Свежие инфоповоды из RSS (72ч)</div>${newsHtml}</div>
@@ -2610,6 +2916,56 @@
       }
     }
 
+
+    async function runFootballDataBacktest(btn){
+      const season = document.getElementById('bt-fd-season').value;
+      const scope = document.getElementById('bt-fd-scope').value;
+      const ev = document.getElementById('bt-ev').value || 3.5;
+      const maxEv = document.getElementById('bt-max-ev').value || 15.0;
+      const maxOdds = document.getElementById('bt-max-odds').value || 5.5;
+      const minM = document.getElementById('bt-min-m').value || 5;
+      btn.disabled = true; btn.textContent = 'Загрузка Pinnacle CSV...';
+      try {
+        const res = await api(`/api/truth/backtest/football-data?season=${season}&scope=${scope}&min_ev=${ev}&max_ev=${maxEv}&max_odds=${maxOdds}&min_matches=${minM}`, {method:'POST'});
+        if(res) renderBacktestOutput(res, `Pinnacle Closing ${season} (${scope})`);
+      } finally {
+        btn.disabled = false; btn.textContent = 'Проверить против Pinnacle Closing (CLV)';
+      }
+    }
+
+    async function openRefereeProfile(refereeId){
+      if(!refereeId) return;
+      hideTip();
+      const modal = document.getElementById('entity-modal');
+      const box = document.getElementById('em-content');
+      modal.classList.remove('hidden');
+      box.innerHTML = '<div class="card" style="text-align:center;padding:30px;color:var(--muted);">Загрузка профиля арбитра...</div>';
+
+      const d = await api(`/api/referees/${refereeId}/profile`);
+      if(!d){ closeEntityModal(); return; }
+      const r = d.referee || {};
+      box.innerHTML = `
+        <div class="profile-hero">
+          <div style="display:flex;gap:14px;align-items:center;">
+            ${r.photo ? `<img src="${r.photo}" class="profile-photo" style="border-radius:50%;" onload="if(this.naturalWidth<=1)this.style.display='none'" onerror="this.style.display='none'" alt="" />` : ''}
+            <div>
+              <div style="font-size:20px;font-weight:800;">${r.name}</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Арбитр · ${r.nationality || '—'} · Матчей в базе: <b>${r.matches || '—'}</b></div>
+              <div style="margin-top:6px;">
+                ${r.is_strict ? '<span class="badge err">⚠️ Строгий арбитр (высокий риск карточек/пенальти)</span>' : '<span class="badge ok">Умеренный стиль судейства</span>'}
+              </div>
+            </div>
+          </div>
+          <button class="btn" onclick="closeEntityModal()">Закрыть</button>
+        </div>
+        <div class="summary-strip">
+          <div class="stat-tile amber"><div class="stat-tile-lbl">Жёлтые / матч</div><div class="stat-tile-val mono">${r.avg_yellow ?? '—'}</div></div>
+          <div class="stat-tile" style="border-left-color:#ef4444;"><div class="stat-tile-lbl">Красные / матч</div><div class="stat-tile-val mono">${r.avg_red ?? '—'}</div></div>
+          <div class="stat-tile blue"><div class="stat-tile-lbl">Фолы / матч</div><div class="stat-tile-val mono">${r.avg_fouls ?? '—'}</div></div>
+          <div class="stat-tile"><div class="stat-tile-lbl">Пенальти / матч</div><div class="stat-tile-val mono">${r.avg_penalties ?? '—'}</div></div>
+        </div>`;
+    }
+
     async function runDemoBacktest(){
       const ev = document.getElementById('bt-ev').value || 4.0;
       const res = await api(`/api/truth/backtest/demo?min_ev=${ev}`, {method:'POST'});
@@ -2651,7 +3007,7 @@
       btn.disabled = true; btn.textContent = 'Синхронизация...';
       try {
         const res = await api('/api/admin/sync-now', {method:'POST'});
-        if(res){ const mm = res.matches || {}; const oo = res.odds || {}; alert(`Готово (${mm.provider || 'ok'})! Матчей: ${mm.synced_matches ?? 0} | Рейтингов клубов: ${mm.ratings_loaded ?? mm.recent_finished_loaded ?? 0} | РФ матчей: ${mm.ru_synced_matches ?? 0} | Догружено истории команд: ${mm.history_backfilled_teams ?? 0} | Полные данные: ${mm.full_data_both_teams ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`); loadLive(); }
+        if(res){ const mm = res.matches || {}; const oo = res.odds || {}; alert(`Готово (${mm.provider || 'ok'})! Матчей: ${mm.synced_matches ?? 0} | Рейтингов клубов: ${mm.ratings_loaded ?? mm.recent_finished_loaded ?? 0} | РФ матчей: ${mm.ru_synced_matches ?? 0} | Погода (мир): ${mm.world_weather_loaded ?? 0} | Догружено истории команд: ${mm.history_backfilled_teams ?? 0} | Полные данные: ${mm.full_data_both_teams ?? 0} | Новых прогнозов: ${oo.predictions_created ?? 0}`); loadLive(); }
       } finally {
         btn.disabled = false; btn.textContent = 'Синхронизировать данные сейчас';
       }
@@ -2939,7 +3295,25 @@
         <div class="card"><div class="card-title" style="margin-bottom:8px;">Последние результаты</div>${renderFx(d.recent, true)}</div>
       </div>`;
 
-      box.innerHTML = heroHtml + ratingsHtml + formHtml + ledgerHtml + squadHtml + fxHtml;
+      const routes = d.transfer_routes || [];
+      const routesHtml = routes.length ? `
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">Трансферные маршруты (частые клубы-партнёры) <button type="button" class="tip-btn" data-tip="transfer_routes">?</button></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Клуб-партнёр</th><th>Сделок</th><th>Аренды</th><th>Сумма</th><th>Игроки</th></tr></thead>
+            <tbody>
+              ${routes.map(r=>`<tr>
+                <td><b class="entity-link" onclick="if(${r.partner_id || 0}) openTeamProfile(${r.partner_id || 0})">${r.partner_name}</b></td>
+                <td class="mono" style="font-weight:800;">${r.moves}</td>
+                <td class="mono">${r.loans}</td>
+                <td class="mono">${r.fees_eur ? fmtEur(r.fees_eur) : '—'}</td>
+                <td style="white-space:normal;font-size:12px;color:var(--text-2);">${(r.players || []).join(', ') || '—'}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : '';
+
+      box.innerHTML = heroHtml + ratingsHtml + formHtml + ledgerHtml + routesHtml + squadHtml + fxHtml;
     }
 
     async function openPlayerProfile(playerId){

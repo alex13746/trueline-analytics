@@ -631,7 +631,160 @@ def test_footbolno_open_data_v34() -> None:
     assert len(lg_parsed["top_scorers"]) == 1 and lg_parsed["top_scorers"][0]["value"] == "13 (2 пен.)"
 
 
+
+
+def test_v35_analytics_powerups() -> None:
+    from collectors.bzzoiro import (
+        analyze_two_legged_tie,
+        compute_confirmed_lineup_delta,
+        compute_fatigue_index,
+        summarize_referee_profile,
+    )
+    from collectors.clubelo import blend_elo_ensemble, match_clubelo_rating, parse_clubelo_csv
+    from collectors.football_data import parse_football_data_csv
+    from collectors.open_meteo import compute_weather_xg_adjustment
+    from collectors.sharp_odds import evaluate_sharp_vs_soft
+    from core.math_engine import estimate_expected_goals_v3
+
+    # 1) Open-Meteo wind + rain + frost adjustment
+    w_mult, w_notes = compute_weather_xg_adjustment({"temp_c": -6.0, "wind_ms": 13.5, "precip_mm": 3.0, "wmo_code": 63})
+    assert 0.85 <= w_mult < 0.90 and len(w_notes) == 3
+
+    # 2) ClubElo CSV parser + matcher + 3-rating ensemble
+    ce_csv = "Rank,Club,Country,Level,Elo,From,To\n1,Bayern,GER,1,2045.3,2026-12-18,2026-12-18\n2,Arsenal,ENG,1,2030.1,2026-12-18,2026-12-18\n"
+    ce_map = parse_clubelo_csv(ce_csv)
+    assert match_clubelo_rating("FC Bayern München", ce_map)["elo"] == 2045.3
+    assert match_clubelo_rating("Arsenal", ce_map)["elo"] == 2030.1
+    ens = blend_elo_ensemble(2060.0, 2030.0, 1700.0)
+    assert ens is not None and 1900 < ens < 2060
+
+    # 3) Fatigue Index (congested schedule + long flight)
+    ko = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    fat = compute_fatigue_index([
+        {"event_date": "2026-12-18T18:00:00Z"},
+        {"event_date": "2026-12-14T18:00:00Z"},
+        {"event_date": "2026-12-11T18:00:00Z"},
+        {"event_date": "2026-12-08T18:00:00Z"},
+    ], ko, travel_distance_km=2800.0)
+    assert fat is not None and fat["label"] == "Перегруз" and fat["xg_mult"] < 0.95
+
+    # 4) Two-legged tie context
+    tl = analyze_two_legged_tie(
+        {"id": 500, "league_id": 2, "home_team_id": 20, "home_team": "Real Madrid", "away_team_id": 10, "away_team": "Arsenal", "event_date": "2026-04-08T19:00:00Z", "status": "finished", "home_score": 3, "away_score": 0},
+        home_team_id=10, away_team_id=20,
+    )
+    assert tl is not None and tl["agg_home_diff"] == -3 and tl["home_mult"] > 1.0
+
+    # 5) Strict referee summary
+    rp = summarize_referee_profile({"id": 77, "name": "M. Oliver", "avg_yellow_cards": 5.1, "avg_red_cards": 0.28, "matches_total": 120})
+    assert rp is not None and rp["is_strict"] is True
+
+    # 6) Confirmed lineup missing-star delta
+    lu = {
+        "lineup_status": "confirmed",
+        "lineups": {"home": {"startXI": [{"player_id": i, "name": f"P{i}"} for i in range(2, 13)]}},
+    }
+    squad = [
+        {"id": 1, "name": "Star Striker", "position": "F", "market_value_eur": 120_000_000, "apps_365d": 40},
+        *[{"id": i, "name": f"P{i}", "position": "M", "market_value_eur": 30_000_000, "apps_365d": 30} for i in range(2, 12)],
+    ]
+    delta = compute_confirmed_lineup_delta(lu, squad, "home", "Arsenal")
+    assert delta is not None and "Star Striker" in delta["missing_stars"] and delta["att_mult"] < 1.0
+
+    # 7) Math engine v3.5 integration (Open-Meteo + ClubElo + Fatigue + Two-Leg + Referee)
+    lh, la, fl = estimate_expected_goals_v3(
+        home_rating={"attack": 1.2, "defence": 0.7, "goals_for": 1.75, "goals_against": 0.9, "global_rating": 2040, "effective_matches": 40},
+        away_rating={"attack": 1.0, "defence": 1.1, "goals_for": 1.30, "goals_against": 1.4, "global_rating": 1800, "effective_matches": 35},
+        open_meteo_weather={"temp_c": 4.0, "wind_ms": 11.5, "precip_mm": 2.5},
+        home_clubelo=2030.0,
+        away_clubelo=1790.0,
+        away_fatigue=fat,
+        two_leg_context=tl,
+        referee_profile=rp,
+    )
+    assert lh > 0.25 and la > 0.20 and len(fl) >= 4
+
+    # 8) Football-Data.co.uk Pinnacle Closing Line parser
+    fd_csv = (
+        "Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,B365H,B365D,B365A,AvgH,AvgD,AvgA,PSCH,PSCD,PSCA,Avg>2.5,Avg<2.5,PC>2.5,PC<2.5\n"
+        "E0,16/08/2025,15:00,Arsenal,Wolves,2,0,1.25,6.00,11.00,1.24,6.10,11.50,1.22,6.50,13.00,1.60,2.30,1.58,2.45\n"
+    )
+    fd_rows = parse_football_data_csv(fd_csv, "E0")
+    assert len(fd_rows) == 1 and "1X2:HOME" in fd_rows[0]["closing_novig_odds"] and "OU_2_5:OVER" in fd_rows[0]["closing_novig_odds"]
+
+    # 9) Sharp vs Soft detector
+    sh = evaluate_sharp_vs_soft("1X2", "HOME", 2.15, {"1X2": {"HOME": 1.92, "DRAW": 3.55, "AWAY": 4.30}})
+    assert sh is not None and sh["sharp_agrees"] is True and sh["sharp_edge_pct"] > 5.0
+
+
+
+
+def test_v36_global_and_stage2_features() -> None:
+    from collectors.bzzoiro import (
+        normalize_average_positions,
+        normalize_heatmaps,
+        parse_bzzoiro_consensus_odds_rows,
+    )
+    from collectors.football_data import FD_DIVISIONS, FD_EURO_DIVISIONS, FD_WORLD_DIVISIONS, parse_football_data_csv
+    from collectors.open_meteo import fallback_coords_for_country
+    from core.math_engine import compute_extended_and_combo_markets
+
+    # 1) Open-Meteo global country fallback coordinates
+    assert fallback_coords_for_country("Brazil") is not None
+    assert fallback_coords_for_country("Japan") is not None
+    assert fallback_coords_for_country("Russia") is not None
+
+    # 2) Football-Data.co.uk all 38 divisions (22 Europe + 16 World /new/)
+    assert len(FD_EURO_DIVISIONS) == 22
+    assert len(FD_WORLD_DIVISIONS) == 16
+    assert len(FD_DIVISIONS) == 38 and "RUS" in FD_WORLD_DIVISIONS and "BRA" in FD_WORLD_DIVISIONS
+
+    world_csv = (
+        "Country,League,Season,Date,Time,Home,Away,HG,AG,Res,PH,PD,PA,AvgH,AvgD,AvgA,PSCH,PSCD,PSCA\n"
+        "Russia,Premier League,2024/2025,20/07/2024,17:30,Zenit,Krasnodar,2,1,H,1.70,3.80,5.00,1.72,3.75,4.90,1.65,3.95,5.30\n"
+        "Russia,Premier League,2022/2023,20/07/2022,17:30,Zenit,Spartak,3,0,H,1.60,4.00,5.50,1.62,3.90,5.40,1.58,4.10,5.60\n"
+    )
+    rus_2425 = parse_football_data_csv(world_csv, div_code="RUS", season_filter="2425")
+    assert len(rus_2425) == 1 and rus_2425[0]["home_team"] == "Zenit"
+    assert "1X2:HOME" in rus_2425[0]["closing_novig_odds"]
+
+    # 3) Extended odds (DC + DNB) & Combo/Corners markets
+    ext_odds = parse_bzzoiro_consensus_odds_rows([
+        {"event_id": 100, "market": "double_chance", "outcome": "1X", "decimal_odds": 1.32, "opening_decimal_odds": 1.35},
+        {"event_id": 100, "market": "double_chance", "outcome": "12", "decimal_odds": 1.28, "opening_decimal_odds": 1.28},
+        {"event_id": 100, "market": "double_chance", "outcome": "X2", "decimal_odds": 2.15, "opening_decimal_odds": 2.10},
+        {"event_id": 100, "market": "draw_no_bet", "outcome": "HOME", "decimal_odds": 1.48, "opening_decimal_odds": 1.50},
+        {"event_id": 100, "market": "draw_no_bet", "outcome": "AWAY", "decimal_odds": 2.85, "opening_decimal_odds": 2.80},
+    ])
+    assert ext_odds[100]["odds"]["DC"]["1X"] == 1.32
+    assert ext_odds[100]["odds"]["DNB"]["HOME"] == 1.48
+
+    combos = compute_extended_and_combo_markets(
+        1.85, 1.15,
+        market_odds=ext_odds[100]["odds"],
+        bzz_prediction={"markets": {"corners": {"prob_over_85": 68.0, "prob_over_95": 55.5, "prob_over_105": 43.2}}},
+    )
+    assert len(combos["extended"]) == 5 and combos["extended"][0]["bookie_odds"] == 1.32
+    assert len(combos["combos"]) == 10
+    assert len(combos["corners"]) == 3 and combos["corners"][0]["prob_pct"] == 68.0
+
+    # 4) Average positions & touch heatmaps normalization
+    avg_p = normalize_average_positions({
+        "home": [{"player_id": 1, "name": "B. Saka", "pos": "F", "x": 68.4, "y": 22.1, "n": 54}],
+        "away": [{"player_id": 2, "name": "M. Salah", "pos": "F", "x": 71.0, "y": 80.5, "n": 49}],
+    })
+    assert len(avg_p["home"]) == 1 and avg_p["home"][0]["name"] == "B. Saka"
+
+    hms = normalize_heatmaps(
+        [{"player_id": 1, "team_id": 18, "minutes_played": 90, "points": [{"x": 70.1, "y": 20.5}, {"x": 75.2, "y": 25.0}]}],
+        name_by_pid={1: "B. Saka"}, home_team_id=18, away_team_id=8,
+    )
+    assert len(hms) == 1 and hms[0]["name"] == "B. Saka" and hms[0]["side"] == "home" and hms[0]["touches"] == 2
+
+
 if __name__ == "__main__":
+    test_v36_global_and_stage2_features()
+    test_v35_analytics_powerups()
     test_footbolno_open_data_v34()
     test_russian_football_bridge_v33()
     test_stage3_multiyear_fixtures_and_player_log()
