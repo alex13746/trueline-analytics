@@ -116,16 +116,42 @@ def transliterate_cyrillic(text: str) -> str:
     return re.sub(r"\s+", " ", "".join(out)).strip()
 
 
+_REV_I18N_CACHE: dict[str, str] | None = None
+
+
+def _get_rev_i18n_map() -> dict[str, str]:
+    global _REV_I18N_CACHE
+    if _REV_I18N_CACHE is not None:
+        return _REV_I18N_CACHE
+    mp: dict[str, str] = {}
+    try:
+        from core.i18n_ru import PEOPLE_RU, TEAMS_RU
+        for en_k, ru_v in TEAMS_RU.items():
+            rk = ru_v.strip().lower()
+            if rk not in mp or len(en_k) < len(mp[rk]):
+                mp[rk] = en_k
+        for en_k, ru_v in PEOPLE_RU.items():
+            rk = ru_v.strip().lower()
+            if rk not in mp or len(en_k) > len(mp[rk]):
+                mp[rk] = en_k
+    except Exception:
+        pass
+    mp.update(RU_CLUB_SEARCH_MAP)
+    _REV_I18N_CACHE = mp
+    return mp
+
+
 def translate_russian_query(query: str) -> str:
-    """Преобразует русский поисковый запрос в латиницу для Bzzoiro API (клубы, игроки, тренеры)."""
+    """Преобразует русский поисковый запрос в латиницу для Bzzoiro API (400+ клубов, звёзды, тренеры)."""
     clean = re.sub(r"\s+", " ", (query or "").strip())
     if not has_cyrillic(clean):
         return clean
     low = clean.lower()
-    if low in RU_CLUB_SEARCH_MAP:
-        return RU_CLUB_SEARCH_MAP[low]
-    for ru_key, lat_val in sorted(RU_CLUB_SEARCH_MAP.items(), key=lambda kv: len(kv[0]), reverse=True):
-        if low.startswith(ru_key) and len(ru_key) >= 4:
+    rev = _get_rev_i18n_map()
+    if low in rev:
+        return rev[low]
+    for ru_key, lat_val in sorted(rev.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if len(ru_key) >= 4 and (low.startswith(ru_key) or ru_key.startswith(low)):
             return lat_val
     return transliterate_cyrillic(clean)
 

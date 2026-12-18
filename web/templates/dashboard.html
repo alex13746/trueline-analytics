@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Stats v3.8 — Футбольная аналитика</title>
+  <title>TrueLine Stats v3.9 — Футбольная аналитика</title>
   <style>
     :root {
       --bg:#f2f4f7;
@@ -515,12 +515,12 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
-      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.8</span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.9</span>
       <span id="hdr-mode" class="hdr-pill green">...</span>
       <span id="hdr-provider" class="hdr-pill">API: ...</span>
     </div>
     <div class="search-wrap">
-      <input id="global-search-input" class="search-input" type="search" placeholder="Поиск (RU/EN): Зенит, Спартак, Haaland..." oninput="onGlobalSearchInput(this.value)" onfocus="if(this.value.trim().length>=2) document.getElementById('global-search-drop').classList.remove('hidden')" />
+      <input id="global-search-input" class="search-input" type="search" placeholder="Поиск: Зенит, Арсенал, Холанн, Артета..." oninput="onGlobalSearchInput(this.value)" onfocus="if(this.value.trim().length>=2) document.getElementById('global-search-drop').classList.remove('hidden')" />
       <div id="global-search-drop" class="search-drop hidden"></div>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -532,14 +532,14 @@
 
   <nav>
     <button id="tab-screener" class="tab active" onclick="switchTab('screener')">Матчи и статистика</button>
-    <button id="tab-live" class="tab" onclick="switchTab('live')"><span class="live-dot" style="width:7px;height:7px;margin-right:5px;"></span>Live <span id="nav-live-cnt" class="tab-badge">0</span></button>
+    <button id="tab-live" class="tab" onclick="switchTab('live')"><span class="live-dot" style="width:7px;height:7px;margin-right:5px;"></span>Прямой эфир <span id="nav-live-cnt" class="tab-badge">0</span></button>
     <button id="tab-leagues" class="tab" onclick="switchTab('leagues')">Турниры и лиги</button>
     <button id="tab-transfers" class="tab" onclick="switchTab('transfers')">Трансферы</button>
     <button id="tab-tv" class="tab" onclick="switchTab('tv')">ТВ и Изменения</button>
-    <button id="tab-compare" class="tab" onclick="switchTab('compare')">Сравнение (Radar)</button>
+    <button id="tab-compare" class="tab" onclick="switchTab('compare')">Сравнение (Радар)</button>
     <button id="tab-steam" class="tab" onclick="switchTab('steam')">Готовые прогнозы</button>
     <button id="tab-played" class="tab" onclick="switchTab('played')">Сыгранные матчи</button>
-    <button id="tab-truth" class="tab" onclick="switchTab('truth')">Truth Audit</button>
+    <button id="tab-truth" class="tab" onclick="switchTab('truth')">Проверка честности</button>
     <button id="tab-admin" class="tab hidden" onclick="switchTab('admin')">Админ</button>
   </nav>
 
@@ -626,7 +626,7 @@
             <input id="f-ev" type="number" step="0.5" value="0" style="width:90px;" onchange="loadScreener()" />
           </label>
           <label class="f">Поиск лиги
-            <input id="f-league" type="text" placeholder="Premier League..." oninput="loadScreener()" />
+            <input id="f-league" type="text" placeholder="АПЛ, Серия А, Ла Лига..." oninput="loadScreener()" />
           </label>
           <button class="btn btn-primary" onclick="loadScreener()">Показать</button>
         </div>
@@ -677,7 +677,7 @@
             <div id="live-server-time" class="card-sub">Обновляется автоматически каждые 20 секунд · Время московское (МСК)</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button id="btn-live-all" class="btn btn-primary" onclick="setLiveFilter(false)">Все Live</button>
+            <button id="btn-live-all" class="btn btn-primary" onclick="setLiveFilter(false)">Все матчи в эфире</button>
             <button id="btn-live-top" class="btn" onclick="setLiveFilter(true)">Только Топ-лиги</button>
             <button class="btn" onclick="loadLive(true)">Обновить сейчас</button>
           </div>
@@ -818,7 +818,7 @@
         <div class="card-hdr">
           <div>
             <div class="card-title">Центр сравнения — Игрок vs Игрок и Клуб vs Клуб <button type="button" class="tip-btn" data-tip="radar_compare">?</button></div>
-            <div class="card-sub">6-осевой SVG Radar Chart, сравнение ключевых метрик и симуляция виртуального матча Диксона-Коулза</div>
+            <div class="card-sub">6-осевая диаграмма (Радар), сравнение ключевых метрик и симуляция виртуального матча Диксона-Коулза</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button id="cmp-mode-teams" class="btn btn-primary" onclick="setCompareMode('teams')">⚽ Клуб vs Клуб</button>
@@ -941,9 +941,9 @@
         <div class="filters" style="margin-bottom:14px;">
           <label class="f">Стратегия <button type="button" class="tip-btn" data-tip="portfolio">?</button>
             <select id="pl-portfolio" onchange="loadPlayed()">
-              <option value="SHADOW_A" selected>Shadow A — Математика</option>
-              <option value="SHADOW_B">Shadow B — +Линия</option>
-              <option value="SHADOW_C">Shadow C — +AI Scout</option>
+              <option value="SHADOW_A" selected>Стратегия A — Математика</option>
+              <option value="SHADOW_B">Стратегия B — +Линия</option>
+              <option value="SHADOW_C">Стратегия C — +ИИ-скаут</option>
               <option value="ALL">Все стратегии вместе</option>
             </select>
           </label>
@@ -955,7 +955,7 @@
             </select>
           </label>
           <label class="f">Поиск лиги
-            <input id="pl-league" type="text" placeholder="Premier League..." oninput="loadPlayed()" />
+            <input id="pl-league" type="text" placeholder="АПЛ, Серия А, Ла Лига..." oninput="loadPlayed()" />
           </label>
           <button class="btn btn-primary" onclick="loadPlayed()">Обновить</button>
         </div>
@@ -1002,14 +1002,14 @@
               <option value="TOP5" selected>Топ-5 Европы (до 2000 матчей)</option>
               <option value="TOP4_NOBL">Топ-4 без Бундеслиги (PL/SA/LL/L1)</option>
               <option value="TOP10">Топ-10 лиг (до 2000 матчей)</option>
-              <option value="39">Premier League (39)</option>
-              <option value="140">La Liga (140)</option>
-              <option value="135">Serie A (135)</option>
-              <option value="78">Bundesliga (78)</option>
-              <option value="61">Ligue 1 (61)</option>
-              <option value="235">РПЛ / Russia PL (235)</option>
-              <option value="88">Eredivisie (88)</option>
-              <option value="40">Championship (40)</option>
+              <option value="39">Англия • АПЛ (39)</option>
+              <option value="140">Испания • Ла Лига (140)</option>
+              <option value="135">Италия • Серия А (135)</option>
+              <option value="78">Германия • Бундеслига (78)</option>
+              <option value="61">Франция • Лига 1 (61)</option>
+              <option value="235">Россия • РПЛ (235)</option>
+              <option value="88">Нидерланды • Эредивизи (88)</option>
+              <option value="40">Англия • Чемпионшип (40)</option>
               <option value="ALL">Все лиги подряд</option>
             </select>
           </label>
@@ -1046,46 +1046,46 @@
                 <option value="WORLD_EXTRA">Мир и РФ Топ-11 (РПЛ/Бразилия/Аргентина/МЛС/Япония...)</option>
               </optgroup>
               <optgroup label="Европа (22 лиги)">
-                <option value="E0">England • Premier League (E0)</option>
-                <option value="E1">England • Championship (E1)</option>
-                <option value="E2">England • League One (E2)</option>
-                <option value="E3">England • League Two (E3)</option>
-                <option value="EC">England • National League (EC)</option>
-                <option value="SC0">Scotland • Premiership (SC0)</option>
-                <option value="SC1">Scotland • Championship (SC1)</option>
-                <option value="SC2">Scotland • League One (SC2)</option>
-                <option value="SC3">Scotland • League Two (SC3)</option>
-                <option value="D1">Germany • Bundesliga (D1)</option>
-                <option value="D2">Germany • 2. Bundesliga (D2)</option>
-                <option value="I1">Italy • Serie A (I1)</option>
-                <option value="I2">Italy • Serie B (I2)</option>
-                <option value="SP1">Spain • La Liga (SP1)</option>
-                <option value="SP2">Spain • Segunda (SP2)</option>
-                <option value="F1">France • Ligue 1 (F1)</option>
-                <option value="F2">France • Ligue 2 (F2)</option>
-                <option value="N1">Netherlands • Eredivisie (N1)</option>
-                <option value="B1">Belgium • Jupiler Pro League (B1)</option>
-                <option value="P1">Portugal • Liga Portugal (P1)</option>
-                <option value="T1">Turkey • Süper Lig (T1)</option>
-                <option value="G1">Greece • Super League (G1)</option>
+                <option value="E0">Англия • АПЛ (E0)</option>
+                <option value="E1">Англия • Чемпионшип (E1)</option>
+                <option value="E2">Англия • Первая лига (E2)</option>
+                <option value="E3">Англия • Вторая лига (E3)</option>
+                <option value="EC">Англия • Национальная лига (EC)</option>
+                <option value="SC0">Шотландия • Премьершип (SC0)</option>
+                <option value="SC1">Шотландия • Чемпионшип (SC1)</option>
+                <option value="SC2">Шотландия • Первая лига (SC2)</option>
+                <option value="SC3">Шотландия • Вторая лига (SC3)</option>
+                <option value="D1">Германия • Бундеслига (D1)</option>
+                <option value="D2">Германия • 2-я Бундеслига (D2)</option>
+                <option value="I1">Италия • Серия А (I1)</option>
+                <option value="I2">Италия • Серия Б (I2)</option>
+                <option value="SP1">Испания • Ла Лига (SP1)</option>
+                <option value="SP2">Испания • Сегунда (SP2)</option>
+                <option value="F1">Франция • Лига 1 (F1)</option>
+                <option value="F2">Франция • Лига 2 (F2)</option>
+                <option value="N1">Нидерланды • Эредивизи (N1)</option>
+                <option value="B1">Бельгия • Про-лига (B1)</option>
+                <option value="P1">Португалия • Примейра-лига (P1)</option>
+                <option value="T1">Турция • Суперлига (T1)</option>
+                <option value="G1">Греция • Суперлига (G1)</option>
               </optgroup>
               <optgroup label="Мир и Россия (16 лиг)">
-                <option value="RUS">🇷🇺 Russia • РПЛ (RUS)</option>
-                <option value="BRA">Brazil • Serie A (BRA)</option>
-                <option value="ARG">Argentina • Primera (ARG)</option>
-                <option value="USA">USA • MLS (USA)</option>
-                <option value="MEX">Mexico • Liga MX (MEX)</option>
-                <option value="JPN">Japan • J1 League (JPN)</option>
-                <option value="CHN">China • Super League (CHN)</option>
-                <option value="AUT">Austria • Bundesliga (AUT)</option>
-                <option value="SWZ">Switzerland • Super League (SWZ)</option>
-                <option value="DNK">Denmark • Superliga (DNK)</option>
-                <option value="NOR">Norway • Eliteserien (NOR)</option>
-                <option value="SWE">Sweden • Allsvenskan (SWE)</option>
-                <option value="POL">Poland • Ekstraklasa (POL)</option>
-                <option value="ROU">Romania • Liga 1 (ROU)</option>
-                <option value="FIN">Finland • Veikkausliiga (FIN)</option>
-                <option value="IRL">Ireland • Premier Division (IRL)</option>
+                <option value="RUS">🇷🇺 Россия • РПЛ (RUS)</option>
+                <option value="BRA">Бразилия • Серия А (BRA)</option>
+                <option value="ARG">Аргентина • Примера (ARG)</option>
+                <option value="USA">США • МЛС (USA)</option>
+                <option value="MEX">Мексика • Лига МХ (MEX)</option>
+                <option value="JPN">Япония • Джей-лига 1 (JPN)</option>
+                <option value="CHN">Китай • Суперлига (CHN)</option>
+                <option value="AUT">Австрия • Бундеслига (AUT)</option>
+                <option value="SWZ">Швейцария • Суперлига (SWZ)</option>
+                <option value="DNK">Дания • Суперлига (DNK)</option>
+                <option value="NOR">Норвегия • Элитсериен (NOR)</option>
+                <option value="SWE">Швеция • Аллсвенскан (SWE)</option>
+                <option value="POL">Польша • Экстракласа (POL)</option>
+                <option value="ROU">Румыния • Лига 1 (ROU)</option>
+                <option value="FIN">Финляндия • Вейккауслига (FIN)</option>
+                <option value="IRL">Ирландия • Премьер-дивизион (IRL)</option>
               </optgroup>
             </select>
           </label>
@@ -1154,7 +1154,7 @@
       </div>
     </section>
     <footer style="margin-top:26px;padding:12px 6px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-      <span>TrueLine Stats v3.8 · Статистический анализ футбола и Proof-of-Truth</span>
+      <span>TrueLine Stats v3.9 · Статистический анализ футбола и Proof-of-Truth</span>
       <span>Открытые данные (CC BY 4.0): Open-Meteo, ClubElo, Football-Data, РФ — <a href="https://footbolno.ru/otkrytye-dannye" target="_blank" rel="noopener" style="color:var(--green-txt);font-weight:700;">footbolno.ru</a></span>
     </footer>
   </main>
@@ -1175,11 +1175,11 @@
       <div id="mm-ai-box" class="card hidden" style="background:#f0f9ff;border-color:#7dd3fc;"></div>
       <div id="mm-tabs" class="mm-tabs">
         <button id="mmt-overview" class="mm-tab active" onclick="switchModalTab('overview')">Обзор и прогноз</button>
-        <button id="mmt-stats" class="mm-tab" onclick="switchModalTab('stats')">Статистика и Shotmap</button>
+        <button id="mmt-stats" class="mm-tab" onclick="switchModalTab('stats')">Статистика и карта ударов</button>
         <button id="mmt-lineups" class="mm-tab" onclick="switchModalTab('lineups')">Составы</button>
         <button id="mmt-events" class="mm-tab" onclick="switchModalTab('events')">События и трансляция</button>
-        <button id="mmt-h2h" class="mm-tab" onclick="switchModalTab('h2h')">H2H</button>
-        <button id="mmt-players" class="mm-tab" onclick="switchModalTab('players')">Оценки игроков (BSD)</button>
+        <button id="mmt-h2h" class="mm-tab" onclick="switchModalTab('h2h')">Личные встречи</button>
+        <button id="mmt-players" class="mm-tab" onclick="switchModalTab('players')">Оценки игроков</button>
       </div>
       <div id="mm-panel-overview"></div>
       <div id="mm-panel-stats" class="hidden"></div>
@@ -1673,10 +1673,10 @@
           </div>
           <div class="subtabs" style="margin-bottom:0;border:none;padding-bottom:0;">
             <button class="subtab ${st==='standings'?'active':''}" onclick="switchLeagueSubtab('standings')">Таблица</button>
-            <button class="subtab ${st==='justice'?'active':''}" onclick="switchLeagueSubtab('justice')">Справедливые очки (xPoints)</button>
+            <button class="subtab ${st==='justice'?'active':''}" onclick="switchLeagueSubtab('justice')">Справедливые очки</button>
             <button class="subtab ${st==='projections'?'active':''}" onclick="switchLeagueSubtab('projections')">Прогноз сезона (10 000 симуляций)</button>
             <button class="subtab ${st==='leaders'?'active':''}" onclick="switchLeagueSubtab('leaders')">Лидеры</button>
-            <button class="subtab ${st==='bestxi'?'active':''}" onclick="switchLeagueSubtab('bestxi')">Сборная сезона (Best XI)</button>
+            <button class="subtab ${st==='bestxi'?'active':''}" onclick="switchLeagueSubtab('bestxi')">Сборная сезона</button>
             <button class="subtab ${st==='fixtures'?'active':''}" onclick="switchLeagueSubtab('fixtures')">Календарь и результаты</button>
           </div>
         </div>`;
@@ -1912,6 +1912,26 @@
       return map[`${market}:${sel}`] || `${market}: ${sel}`;
     }
 
+    function fmtAiVerdict(v){
+      if(v === 'BET') return 'СТАВИТЬ';
+      if(v === 'VETO') return 'ВЕТО';
+      if(v === 'N/A' || !v) return '—';
+      return v;
+    }
+    function fmtHealth(st){
+      if(st === 'OK') return 'ОК';
+      if(st === 'WARN') return 'ВНИМ.';
+      if(st === 'FAIL') return 'ОШИБКА';
+      if(st === 'SKIP') return 'ОТКЛ.';
+      return st;
+    }
+    function fmtPortfolio(pf){
+      if(pf === 'SHADOW_A') return 'Стратегия A';
+      if(pf === 'SHADOW_B') return 'Стратегия B';
+      if(pf === 'SHADOW_C') return 'Стратегия C';
+      return pf;
+    }
+
     function fmtStatus(st){
       if(st === 'PENDING') return 'Ожидает';
       if(st === 'WON') return 'Прошёл';
@@ -2059,7 +2079,7 @@
         return;
       }
       tbody.innerHTML = data.signals.map(s=>`<tr class="clickable" onclick="openMatchModal(${s.match_id})">
-        <td><span class="badge info">${s.portfolio}</span></td>
+        <td><span class="badge info">${fmtPortfolio(s.portfolio)}</span></td>
         <td class="mono" style="color:var(--muted);font-size:12px;">${s.kickoff_msk || s.kickoff_at.slice(5,16)}</td>
         <td><b>${s.match_label}</b><div style="font-size:11.5px;color:var(--muted)">${s.league}</div></td>
         <td><span class="badge ok">${fmtMarket(s.market, s.selection)}</span></td>
@@ -2068,7 +2088,7 @@
         <td class="mono" style="color:var(--green);font-weight:800;">+${s.ev_pct}%</td>
         <td class="mono">${s.steam_drop_pct > 0 ? '▼ '+s.steam_drop_pct+'%' : s.steam_drop_pct+'%'}</td>
         <td class="mono">${s.kelly_pct}%</td>
-        <td><span class="badge">${s.ai_verdict}</span></td>
+        <td><span class="badge ${s.ai_verdict==='BET'?'ok':(s.ai_verdict==='VETO'?'err':'')}">${fmtAiVerdict(s.ai_verdict)}</span></td>
       </tr>`).join('');
     }
 
@@ -2187,7 +2207,7 @@
           <div class="pc-top">
             <span><b>${c.league}</b> · ${c.kickoff_msk} МСК</span>
             <span style="display:flex;gap:5px;align-items:center;">
-              <span class="badge info">${c.portfolio}</span>
+              <span class="badge info">${fmtPortfolio(c.portfolio)}</span>
               ${resBadge}
             </span>
           </div>
@@ -2209,7 +2229,7 @@
               <div>Итог матча: <b>${c.actual_1x2}</b></div>
               <div>Тотал: <b>${o25Txt}</b></div>
               <div>Обе забьют: <b>${bttsTxt}</b></div>
-              <div style="color:var(--muted);font-size:11.5px;margin-top:2px;">SHA-256: <span class="mono">${c.hash_short}</span>${c.ai_verdict && c.ai_verdict !== 'N/A' ? ` · ИИ: <b>${c.ai_verdict}</b>` : ''}</div>
+              <div style="color:var(--muted);font-size:11.5px;margin-top:2px;">SHA-256: <span class="mono">${c.hash_short}</span>${c.ai_verdict && c.ai_verdict !== 'N/A' ? ` · ИИ: <b>${fmtAiVerdict(c.ai_verdict)}</b>` : ''}</div>
             </div>
           </div>
         </div>`;
@@ -2635,7 +2655,7 @@
       const incIcons = {goal:'⚽', card:'🟨', substitution:'🔄', varDecision:'📺 VAR', penalty_missed:'❌ Пенальти не забит', period:'⏱', injuryTime:'⏱'};
       const incHtml = (c.incidents || []).length
         ? c.incidents.map(inc=>{
-            const isRed = String(inc.card_type || inc.reason || '').toLowerCase().includes('red');
+            const isRed = /red|красн|удален/.test(String(inc.card_type || inc.reason || '').toLowerCase());
             const ic = (inc.type === 'card' && isRed) ? '🟥' : (incIcons[inc.type] || '•');
             const min = inc.minute !== null && inc.minute !== undefined ? `${inc.minute}'` : '';
             const side = inc.is_home === true ? m.home_team : (inc.is_home === false ? m.away_team : '');
@@ -2766,7 +2786,7 @@
       const aBzzId = m.bzz_away_team_id || (m.provider==='bzzoiro' ? m.away_team_id : null);
       const hClick = hBzzId ? `class="entity-link" onclick="openTeamProfile(${hBzzId})"` : '';
       const aClick = aBzzId ? `class="entity-link" onclick="openTeamProfile(${aBzzId})"` : '';
-      const cmpBtn = (hBzzId && aBzzId) ? ` <button class="btn" style="padding:4px 9px;font-size:11.5px;margin-left:6px;" onclick="closeMatchModal(); openCompareTeamsDirect(${hBzzId}, ${aBzzId}, '${String(m.home_team).replace(/'/g,"\\'")}', '${String(m.away_team).replace(/'/g,"\\'")}')">⚖ Radar</button>` : '';
+      const cmpBtn = (hBzzId && aBzzId) ? ` <button class="btn" style="padding:4px 9px;font-size:11.5px;margin-left:6px;" onclick="closeMatchModal(); openCompareTeamsDirect(${hBzzId}, ${aBzzId}, '${String(m.home_team).replace(/'/g,"\\'")}', '${String(m.away_team).replace(/'/g,"\\'")}')">⚖ Сравнить</button>` : '';
       document.getElementById('mm-title').innerHTML = `<span class="team-line">${crestImg(logos.home, 'crest-lg')}<span ${hClick}>${m.home_team}</span> — <span ${aClick}>${m.away_team}</span>${crestImg(logos.away, 'crest-lg')}${scoreBadge}${cmpBtn}</span>`;
       const ratLbl = m.provider === 'bzzoiro' ? 'Глобальный Elo' : 'Glicko-2';
       document.getElementById('mm-sub').innerHTML = `${crestImg(logos.league)}${m.league} (${m.country}) · Старт: <b>${m.kickoff_msk}</b> · Судья: ${m.referee || 'не указан'} · ${ratLbl} <button type="button" class="tip-btn" data-tip="glicko">?</button>: <b>${m.home_glicko ? Math.round(m.home_glicko) : '—'}</b> vs <b>${m.away_glicko ? Math.round(m.away_glicko) : '—'}</b>`;
@@ -3054,7 +3074,7 @@
         const [mk, sel] = (res.market || ':').split(':');
         box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
           <b>AI-разбор (${fmtMarket(mk, sel)} @ ${res.odds}, перевес ${res.ev_pct}%)</b>
-          <span class="badge ${cls}">${r.verdict} (уверенность: ${Math.round(r.confidence*100)}%)</span>
+          <span class="badge ${cls}">${fmtAiVerdict(r.verdict)} (уверенность: ${Math.round(r.confidence*100)}%)</span>
         </div>
         <div style="font-size:13px;line-height:1.5;">${r.reasoning}</div>
         <div style="font-size:11px;color:var(--muted);margin-top:6px;">Потрачено токенов ИИ: ${r.tokens_used}</div>`;
@@ -3090,9 +3110,9 @@
 
       const p = data.portfolios;
       document.getElementById('portfolios-grid').innerHTML =
-        renderPortfolioCard('Shadow A — Математика', 'Чистая формула (0 токенов)', p.SHADOW_A) +
-        renderPortfolioCard('Shadow B — +Линия', 'Фильтр движения кэфов', p.SHADOW_B) +
-        renderPortfolioCard('Shadow C — +AI Scout', 'Проверка травм и новостей ИИ', p.SHADOW_C);
+        renderPortfolioCard('Стратегия A — Математика', 'Чистая формула (0 токенов)', p.SHADOW_A) +
+        renderPortfolioCard('Стратегия B — +Линия', 'Фильтр движения кэфов', p.SHADOW_B) +
+        renderPortfolioCard('Стратегия C — +ИИ-скаут', 'Проверка травм и новостей ИИ', p.SHADOW_C);
 
       const lb = document.getElementById('ledger-body');
       if(!data.recent_ledger.length){
@@ -3101,7 +3121,7 @@
       }
       lb.innerHTML = data.recent_ledger.map(r=>`<tr class="clickable" onclick="openMatchModal(${r.match_id})">
         <td class="mono">${r.id}</td>
-        <td><span class="badge info">${r.portfolio}</span></td>
+        <td><span class="badge info">${fmtPortfolio(r.portfolio)}</span></td>
         <td><b>${r.match_label}</b></td>
         <td><b>${fmtMarket(r.market, r.selection)}</b></td>
         <td class="mono">${r.odds_at_signal}</td>
@@ -3293,7 +3313,7 @@
       document.getElementById('health-list').innerHTML = res.checks.map(c=>`
         <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);">
           <div><b>${c.service}</b><div style="font-size:12px;color:var(--muted)">${c.details}</div></div>
-          <span class="badge ${c.status==='OK'?'ok':(c.status==='FAIL'?'err':'warn')}">${c.status} (${c.latency_ms}ms)</span>
+          <span class="badge ${c.status==='OK'?'ok':(c.status==='FAIL'?'err':'warn')}">${fmtHealth(c.status)} (${c.latency_ms} мс)</span>
         </div>`).join('');
     }
 
@@ -3404,7 +3424,7 @@
             ${rows.map(r=>{
               const feeTxt = (r.fee_eur && Number(r.fee_eur) > 0)
                 ? `<span class="fee-pill">${fmtEur(r.fee_eur)}</span>`
-                : `<span class="fee-pill ${String(r.transfer_type).toLowerCase().includes('loan')?'loan':'free'}">${r.transfer_type || 'Свободный / Не раскрыто'}</span>`;
+                : `<span class="fee-pill ${/loan|аренд/.test(String(r.transfer_type || '').toLowerCase())?'loan':'free'}">${r.transfer_type || 'Свободный / Не раскрыто'}</span>`;
               return `<tr>
                 <td class="mono" style="color:var(--muted);font-size:12px;">${r.date || '—'}</td>
                 <td><span class="team-line">${avatarImg(r.player_photo)}<b class="entity-link" onclick="if(${r.player_id || 0}) openPlayerProfile(${r.player_id || 0})">${r.player_name}</b></span></td>
@@ -4014,8 +4034,8 @@
       document.getElementById('cmp-neutral-wrap').classList.toggle('hidden', mode !== 'teams');
       document.getElementById('cmp-input-1').value = '';
       document.getElementById('cmp-input-2').value = '';
-      document.getElementById('cmp-input-1').placeholder = mode === 'teams' ? 'Клуб 1 (например: Зенит, Arsenal...)' : 'Игрок 1 (например: Haaland, Salah...)';
-      document.getElementById('cmp-input-2').placeholder = mode === 'teams' ? 'Клуб 2 (например: Спартак, Liverpool...)' : 'Игрок 2 (например: Mbappe, Saka...)';
+      document.getElementById('cmp-input-1').placeholder = mode === 'teams' ? 'Клуб 1 (например: Зенит, Арсенал...)' : 'Игрок 1 (например: Холанн, Салах...)';
+      document.getElementById('cmp-input-2').placeholder = mode === 'teams' ? 'Клуб 2 (например: Спартак, Ливерпуль...)' : 'Игрок 2 (например: Мбаппе, Сака...)';
       renderCompareQuickPicks();
     }
 
@@ -4024,14 +4044,14 @@
       if(!box) return;
       if(cmpMode === 'teams'){
         box.innerHTML = `<span>Быстрый поиск:</span>
-          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Arsenal','Liverpool')">Arsenal vs Liverpool</button>
-          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Real Madrid','Barcelona')">Real Madrid vs Barcelona</button>
-          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Зенит','Спартак')">Зенит vs Спартак</button>`;
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Арсенал','Ливерпуль')">Арсенал — Ливерпуль</button>
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Реал Мадрид','Барселона')">Реал Мадрид — Барселона</button>
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Зенит','Спартак')">Зенит — Спартак</button>`;
       } else {
         box.innerHTML = `<span>Быстрый поиск:</span>
-          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Haaland','Mbappe')">Haaland vs Mbappe</button>
-          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Salah','Saka')">Salah vs Saka</button>
-          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Pedri','Bellingham')">Pedri vs Bellingham</button>`;
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Холанн','Мбаппе')">Холанн — Мбаппе</button>
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Салах','Сака')">Салах — Сака</button>
+          <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="quickSearchPair('Педри','Беллингем')">Педри — Беллингем</button>`;
       }
     }
 
@@ -4215,7 +4235,7 @@
         resBox.innerHTML = vmHtml + `
           <div class="grid-2">
             <div class="card">
-              <div class="card-title" style="margin-bottom:6px;">6-осевой Radar Chart (0–100)</div>
+              <div class="card-title" style="margin-bottom:6px;">Диаграмма сравнения (0–100)</div>
               ${buildRadarSvg(L.axes, R.axes, L.name, R.name)}
             </div>
             <div class="card">
@@ -4263,7 +4283,7 @@
         resBox.innerHTML = `
           <div class="grid-2">
             <div class="card">
-              <div class="card-title" style="margin-bottom:6px;">6-осевой Radar Chart игрока (0–100)</div>
+              <div class="card-title" style="margin-bottom:6px;">Диаграмма игрока (0–100)</div>
               ${buildRadarSvg(L.axes, R.axes, L.name, R.name)}
             </div>
             <div class="card">

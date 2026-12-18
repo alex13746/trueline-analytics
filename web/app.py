@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 import aiohttp
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,6 +69,12 @@ from core.auth import (
     set_access_mode,
     set_shadow_top_leagues_only,
     verify_password,
+)
+from core.i18n_ru import (
+    expand_league_search_terms,
+    localize_api_payload,
+    localize_league,
+    localize_team,
 )
 from core.backtester import (
     convert_sstats_rows_to_backtest,
@@ -133,7 +139,46 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.8.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.9.0")
+
+    @app.middleware("http")
+    async def russian_localization_middleware(request: Request, call_next):
+        """
+        Автоматически переводит все отображаемые поля JSON-ответов /api/* на русский язык
+        (клубы, лиги, страны, поминутная трансляция, инциденты, травмы, тактика, трансферы, зоны).
+        Не изменяет БД, внутренние коды (status/market/selection) и подписи SHA-256.
+        """
+        response = await call_next(request)
+        path = request.url.path
+        ctype = response.headers.get("content-type", "")
+        if (
+            path.startswith("/api/")
+            and not path.startswith("/api/admin/")
+            and path != "/api/me"
+            and response.status_code == 200
+            and "application/json" in ctype.lower()
+        ):
+            chunks = []
+            async for chunk in response.body_iterator:
+                chunks.append(chunk)
+            raw_body = b"".join(chunks)
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+                localized = localize_api_payload(parsed)
+                new_headers = {
+                    k: v for k, v in response.headers.items()
+                    if k.lower() not in ("content-length", "content-type")
+                }
+                return JSONResponse(content=localized, status_code=response.status_code, headers=new_headers)
+            except Exception:
+                from starlette.responses import Response
+                return Response(
+                    content=raw_body,
+                    status_code=response.status_code,
+                    headers=dict(response.headers),
+                    media_type=response.media_type,
+                )
+        return response
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -1950,7 +1995,8 @@ def create_app() -> FastAPI:
             )
 
         if league.strip():
-            q = q.where(Match.league_name.ilike(f"%{league.strip()}%"))
+            lg_terms = expand_league_search_terms(league.strip())
+            q = q.where(or_(*[Match.league_name.ilike(f"%{t}%") for t in lg_terms]))
         q = q.order_by(Match.kickoff_at.asc()).limit(250)
 
         res = await db.execute(q)
@@ -2532,9 +2578,9 @@ def create_app() -> FastAPI:
             sig = m["best_signal"] or {}
             writer.writerow([
                 m["kickoff_msk"] + " МСК",
-                m["league"],
-                m["home_team"],
-                m["away_team"],
+                localize_league(m["league"], m.get("country", "")),
+                localize_team(m["home_team"]),
+                localize_team(m["away_team"]),
                 m["home_ppg"] if m["home_ppg"] is not None else "",
                 m["away_ppg"] if m["away_ppg"] is not None else "",
                 m["lambda_home"],
@@ -2618,7 +2664,8 @@ def create_app() -> FastAPI:
             q = q.where(ShadowPrediction.status == rf)
 
         if league.strip():
-            q = q.where(ShadowPrediction.league_name.ilike(f"%{league.strip()}%"))
+            lg_terms = expand_league_search_terms(league.strip())
+            q = q.where(or_(*[ShadowPrediction.league_name.ilike(f"%{t}%") for t in lg_terms]))
 
         q = q.order_by(desc(ShadowPrediction.kickoff_at), desc(ShadowPrediction.id)).limit(limit)
         res = await db.execute(q)
@@ -2703,7 +2750,8 @@ def create_app() -> FastAPI:
         if pf in ("SHADOW_A", "SHADOW_B", "SHADOW_C"):
             q_chart = q_chart.where(ShadowPrediction.portfolio == pf)
         if league.strip():
-            q_chart = q_chart.where(ShadowPrediction.league_name.ilike(f"%{league.strip()}%"))
+            lg_terms = expand_league_search_terms(league.strip())
+            q_chart = q_chart.where(or_(*[ShadowPrediction.league_name.ilike(f"%{t}%") for t in lg_terms]))
         q_chart = q_chart.order_by(ShadowPrediction.kickoff_at.asc(), ShadowPrediction.id.asc())
         chart_rows = (await db.execute(q_chart)).scalars().all()
 

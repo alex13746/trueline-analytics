@@ -926,7 +926,98 @@ def test_v38_analytics_and_product_features() -> None:
     assert sum(sum(row) for row in ext["score_matrix"]) > 85.0
 
 
+
+
+def test_v39_full_russian_localization() -> None:
+    from collectors.ru_bridge import translate_russian_query
+    from core.i18n_ru import (
+        expand_league_search_terms,
+        localize_api_payload,
+        localize_commentary_text,
+        localize_country,
+        localize_incident,
+        localize_injury,
+        localize_league,
+        localize_person_name,
+        localize_position,
+        localize_shot_body,
+        localize_shot_situation,
+        localize_tactic,
+        localize_team,
+        localize_transfer_type,
+        localize_zone_label,
+    )
+
+    # 1) Clubs, leagues & countries
+    assert localize_team("FC Bayern München") == "Бавария"
+    assert localize_team("Manchester City") == "Манчестер Сити"
+    assert localize_team("Tottenham Hotspur") == "Тоттенхэм"
+    assert localize_team("Willem II Tilburg") == "Виллем II"
+    assert localize_team("SV 07 Elversberg") == "Эльферсберг"
+    assert localize_team("Zenit St. Petersburg") == "Зенит"
+    assert localize_country("England") == "Англия"
+    assert localize_league("Premier League", "England") == "АПЛ (Премьер-лига)"
+    assert localize_league("Liga Portugal Betclic", "Portugal") == "Примейра-лига"
+
+    # 2) Play-by-play commentary translation
+    c1 = localize_commentary_text(
+        "Goal! Arsenal 2, Liverpool 1. Bukayo Saka (Arsenal) left footed shot from the centre of the box to the bottom left corner. Assisted by Martin Odegaard."
+    )
+    assert "ГОЛ!" in c1 and "Арсенал 2:1 Ливерпуль" in c1 and "Букайо Сака" in c1 and "левой ногой" in c1 and "Голевая передача: Мартин Эдегор" in c1
+
+    c2 = localize_commentary_text("Corner, Arsenal. Conceded by Virgil van Dijk.")
+    assert "Угловой: Арсенал" in c2 and "Вирджил ван Дейк" in c2
+
+    # 3) Incidents, injuries, tactics, positions, transfers, shotmap & zones
+    inc = localize_incident({"type": "card", "player": "Declan Rice", "reason": "Unsportsmanlike conduct"})
+    assert inc["player"] == "Деклан Райс" and inc["reason"] == "Неспортивное поведение"
+    assert localize_injury("Hamstring Injury (до 2027-01-10)") == "Травма задней поверхности бедра (до 2027-01-10)"
+    assert localize_transfer_type("Loan") == "Аренда"
+    assert localize_transfer_type("End of loan") == "Возврат из аренды"
+    assert localize_position("CAM") == "АПЗ" and localize_position("GK") == "ВРТ"
+    assert localize_tactic("counter_attacking") == "Контратакующий"
+    assert localize_zone_label("Champions League qualification") == "Квалификация Лиги чемпионов"
+    assert localize_shot_situation("fast-break") == "контратака"
+    assert localize_shot_body("left-foot") == "левой ногой"
+    assert localize_person_name("M. Arteta") == "М. Артета"
+
+    # 4) Recursive API payload localizer preserves internal codes & SHA-256 hashes
+    sample_payload = {
+        "matches": [
+            {
+                "id": 1,
+                "status": "SCHEDULED",
+                "provider": "bzzoiro",
+                "country": "England",
+                "league": "Premier League",
+                "home_team": "Arsenal",
+                "away_team": "Liverpool FC",
+                "best_signal": {"market": "1X2", "selection": "HOME", "odds": 2.1},
+                "record_hash": "abcdef123456",
+            }
+        ],
+        "commentary": [{"minute": 12, "text": "VAR Decision: Goal Cancelled."}],
+        "incidents": [{"type": "card", "card_type": "red", "player": "Declan Rice", "reason": "Violent conduct"}],
+        "best_xi": {"formation": "4-3-3", "players": [{"name": "Bukayo Saka", "team_name": "Arsenal", "position": "F"}]},
+    }
+    loc = localize_api_payload(sample_payload)
+    m0 = loc["matches"][0]
+    assert m0["home_team"] == "Арсенал" and m0["away_team"] == "Ливерпуль"
+    assert m0["country"] == "Англия" and m0["league"] == "АПЛ (Премьер-лига)"
+    assert m0["status"] == "SCHEDULED" and m0["best_signal"]["market"] == "1X2" and m0["record_hash"] == "abcdef123456"
+    assert loc["commentary"][0]["text"] == "Решение VAR: гол отменён."
+    assert loc["incidents"][0]["card_type"] == "red" and loc["incidents"][0]["reason"] == "Агрессивное поведение"
+    assert loc["best_xi"]["players"][0]["position"] == "F" and loc["best_xi"]["players"][0]["name"] == "Букайо Сака"
+
+    # 5) Russian reverse search for clubs, stars & leagues
+    assert translate_russian_query("Бавария") in ("bayern", "Bayern")
+    assert translate_russian_query("Холанн") == "erling haaland" or "haaland" in translate_russian_query("Холанн")
+    assert "premier league" in expand_league_search_terms("АПЛ")
+    assert "serie a" in expand_league_search_terms("Серия А")
+
+
 if __name__ == "__main__":
+    test_v39_full_russian_localization()
     test_v38_analytics_and_product_features()
     test_v37_bzzoiro_reserves_complete()
     test_v36_global_and_stage2_features()
