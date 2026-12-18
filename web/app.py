@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from collectors.bzzoiro import (
     BzzoiroClient,
     analyze_two_legged_tie,
+    compute_fatigue_index,
     extract_corners_prob_over_95,
     normalize_event_metadata,
     normalize_market_value_history,
@@ -35,7 +36,7 @@ from collectors.bzzoiro import (
     parse_bzzoiro_event_odds_payload,
 )
 from collectors.sports_news import SportsNewsCollector, find_match_news
-from collectors.clubelo import ClubEloClient
+from collectors.clubelo import ClubEloClient, match_clubelo_rating
 from collectors.football_data import FootballDataClient
 from collectors.open_meteo import OpenMeteoClient
 from collectors.sharp_odds import SharpOddsClient, evaluate_sharp_vs_soft
@@ -132,7 +133,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.7.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.8.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -573,6 +574,7 @@ def create_app() -> FastAPI:
                     "stages": [],
                 },
                 "standings": standings_norm,
+                "justice_table": compute_justice_table(standings_norm, finished_matches=fin_parsed),
                 "projections": proj_norm,
                 "top_stat": "scorers",
                 "top_players": fb_parsed["top_scorers"],
@@ -602,8 +604,9 @@ def create_app() -> FastAPI:
                 bzz.get_league_bestxi(league_id, season_id) if season_id else asyncio.sleep(0, result=None),
                 bzz.get_events(league_id=league_id, season_id=season_id, status="upcoming", date_from=today_str, limit=24, max_pages=1),
                 bzz.get_events(league_id=league_id, season_id=season_id, status="finished", limit=24, max_pages=1),
+                bzz.get_ratings(league_id=league_id, limit=80),
             ]
-            standings_raw, projections_raw, top_raw, bestxi_raw, up_raw, fin_raw = await asyncio.gather(*tasks)
+            standings_raw, projections_raw, top_raw, bestxi_raw, up_raw, fin_raw, lg_ratings_raw = await asyncio.gather(*tasks)
 
         # Нормализация турнирной таблицы
         standings_norm = normalize_standings_payload(standings_raw)
@@ -726,9 +729,25 @@ def create_app() -> FastAPI:
                 "away_goals": pe["away_goals"],
             }
 
+        fin_parsed_bzz = [p for r in (fin_raw or []) if (p := parse_bzzoiro_event(r))]
         upcoming_list = [_fmt_ev(p) for p in [parse_bzzoiro_event(r) for r in (up_raw or [])] if p]
-        finished_list = [_fmt_ev(p) for p in [parse_bzzoiro_event(r) for r in (fin_raw or [])] if p]
+        finished_list = [_fmt_ev(p) for p in fin_parsed_bzz]
         finished_list.reverse()  # Новые результаты сверху
+
+        rat_by_tid: dict[int, dict] = {}
+        for r_item in (lg_ratings_raw or []):
+            if not isinstance(r_item, dict):
+                continue
+            t_obj = r_item.get("team") if isinstance(r_item.get("team"), dict) else {}
+            rtid = r_item.get("team_id") or t_obj.get("id")
+            if rtid:
+                rat_by_tid[int(rtid)] = r_item
+
+        justice_norm = compute_justice_table(
+            standings_norm,
+            ratings_by_team=rat_by_tid,
+            finished_matches=fin_parsed_bzz,
+        )
 
         return {
             "league": {
@@ -744,6 +763,7 @@ def create_app() -> FastAPI:
                 "stages": (season or {}).get("stages") or [],
             } if season else None,
             "standings": standings_norm,
+            "justice_table": justice_norm,
             "projections": proj_norm,
             "top_stat": top_stat,
             "top_players": top_players,
@@ -1104,6 +1124,101 @@ def create_app() -> FastAPI:
 
     # ---------------- Stage 3: Global Search, Team / Player / Manager Profiles & Transfers Hub ----------------
 
+
+    # ---------------- v3.8: Comparison Center (Club vs Club & Player vs Player Radar) ----------------
+    @app.get("/api/compare/teams")
+    async def api_compare_teams(
+        t1: int = Query(..., ge=1),
+        t2: int = Query(..., ge=1),
+        neutral: bool = Query(True),
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            raise HTTPException(status_code=400, detail="Для сравнения клубов требуется BZZOIRO_API_KEY")
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            ce = ClubEloClient(http)
+            (
+                det1, rat1, form1, sq1, fin1,
+                det2, rat2, form2, sq2, fin2,
+                ce_map,
+            ) = await asyncio.gather(
+                bzz.get_team_detail(t1),
+                bzz.get_ratings(team_id=t1, limit=2),
+                bzz.get_team_form(t1, last=20, league_id=None),
+                bzz.get_team_squad(t1, played_within_days=90),
+                bzz.get_team_fixtures(t1, status="finished", limit=10),
+                bzz.get_team_detail(t2),
+                bzz.get_ratings(team_id=t2, limit=2),
+                bzz.get_team_form(t2, last=20, league_id=None),
+                bzz.get_team_squad(t2, played_within_days=90),
+                bzz.get_team_fixtures(t2, status="finished", limit=10),
+                ce.get_daily_ratings(),
+            )
+
+        now_utc = datetime.now(timezone.utc)
+        fat1 = compute_fatigue_index(fin1, now_utc)
+        fat2 = compute_fatigue_index(fin2, now_utc)
+
+        n1 = str((det1 or {}).get("name") or ((rat1[0].get("team") or {}).get("name") if rat1 else "") or "")
+        n2 = str((det2 or {}).get("name") or ((rat2[0].get("team") or {}).get("name") if rat2 else "") or "")
+        ce1 = (match_clubelo_rating(n1, ce_map) or {}).get("elo") if n1 else None
+        ce2 = (match_clubelo_rating(n2, ce_map) or {}).get("elo") if n2 else None
+
+        c1 = build_team_radar_summary(
+            team_id=t1, det=det1, rating=(rat1[0] if rat1 else None), form=form1,
+            fatigue=fat1, squad=sq1, clubelo_val=ce1, logo_url=bzzoiro_img_url("team", t1),
+        )
+        c2 = build_team_radar_summary(
+            team_id=t2, det=det2, rating=(rat2[0] if rat2 else None), form=form2,
+            fatigue=fat2, squad=sq2, clubelo_val=ce2, logo_url=bzzoiro_img_url("team", t2),
+        )
+        sim = simulate_virtual_club_match(c1, c2, neutral_ground=neutral)
+
+        for obj in (c1, c2):
+            obj.pop("_rating_raw", None)
+            obj.pop("_fatigue_raw", None)
+
+        return {"mode": "teams", "left": c1, "right": c2, "virtual_match": sim}
+
+    @app.get("/api/compare/players")
+    async def api_compare_players(
+        p1: int = Query(..., ge=1),
+        p2: int = Query(..., ge=1),
+        _: dict = Depends(require_user),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            raise HTTPException(status_code=400, detail="Для сравнения игроков требуется BZZOIRO_API_KEY")
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            bio1, st1, bio2, st2 = await asyncio.gather(
+                bzz.get_player_detail(p1),
+                bzz.get_player_stats(p1, limit=25),
+                bzz.get_player_detail(p2),
+                bzz.get_player_stats(p2, limit=25),
+            )
+        if not bio1 or not bio2:
+            raise HTTPException(status_code=404, detail="Один из выбранных игроков не найден в Bzzoiro API")
+
+        agg1 = aggregate_player_match_log(st1)
+        agg2 = aggregate_player_match_log(st2)
+        t1_id = bio1.get("team_id") or ((bio1.get("current_team") or {}).get("id") if isinstance(bio1.get("current_team"), dict) else None)
+        t2_id = bio2.get("team_id") or ((bio2.get("current_team") or {}).get("id") if isinstance(bio2.get("current_team"), dict) else None)
+
+        left = build_player_radar_summary(
+            player_id=p1, bio=bio1, agg_stats=agg1,
+            photo_url=bzzoiro_img_url("player", p1, transparent=True, sor=True),
+            team_logo=bzzoiro_img_url("team", t1_id),
+        )
+        right = build_player_radar_summary(
+            player_id=p2, bio=bio2, agg_stats=agg2,
+            photo_url=bzzoiro_img_url("player", p2, transparent=True, sor=True),
+            team_logo=bzzoiro_img_url("team", t2_id),
+        )
+        return {"mode": "players", "left": left, "right": right}
+
     # ---------------- v3.7: TV Schedule (/broadcasts/) & Fixture Change Feed (/fixtures/changes/) ----------------
     @app.get("/api/tv/schedule")
     async def api_tv_schedule(
@@ -1434,6 +1549,7 @@ def create_app() -> FastAPI:
             },
             "rating": rat,
             "form": form_raw,
+            "fatigue": compute_fatigue_index(fin_raw, datetime.now(timezone.utc)),
             "squad": squad_norm[:40],
             "upcoming": [_fmt_fx(p) for p in parsed_up[:8]],
             "recent": [_fmt_fx(p) for p in parsed_fin[:12]],
@@ -1916,6 +2032,11 @@ def create_app() -> FastAPI:
                     f"{(model_data.get('weather') or {}).get('temp_c')}°C"
                     + (f" · {(model_data.get('weather') or {}).get('wind_ms')}м/с" if (model_data.get("weather") or {}).get("wind_ms") is not None else "")
                     if (model_data.get("weather") or {}).get("temp_c") is not None else None
+                ),
+                "confirmed_lineup": bool(model_data.get("confirmed_lineup_checked")),
+                "fatigue_alert": (
+                    "Устал Д" if (((model_data.get("fatigue") or {}).get("home") or {}).get("score") or 0) >= 55
+                    else ("Устал Г" if (((model_data.get("fatigue") or {}).get("away") or {}).get("score") or 0) >= 55 else None)
                 ),
                 "league": m.league_name,
                 "country": m.country,
@@ -2794,6 +2915,16 @@ def create_app() -> FastAPI:
     ):
         enabled = await set_shadow_top_leagues_only(db, payload.top_leagues_only)
         return {"shadow_top_leagues_only": enabled}
+
+    @app.post("/api/admin/check-lineups-now")
+    async def api_admin_check_lineups_now(
+        _: dict = Depends(require_admin),
+        db: AsyncSession = Depends(get_db),
+    ):
+        async with aiohttp.ClientSession() as http:
+            pipe = AnalyticsPipeline(http)
+            cnt = await pipe.check_confirmed_lineups_and_recalc(db)
+        return {"status": "ok", "confirmed_lineup_recalcs": cnt}
 
     @app.post("/api/admin/sync-now")
     async def api_admin_sync_now(_: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):

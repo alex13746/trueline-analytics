@@ -855,7 +855,79 @@ def test_v37_bzzoiro_reserves_complete() -> None:
     assert len(soc) == 1 and soc[0]["url"] == "https://youtu.be/abc"
 
 
+
+
+def test_v38_analytics_and_product_features() -> None:
+    from core.analytics_engine import (
+        build_player_radar_summary,
+        build_team_radar_summary,
+        compute_justice_table,
+        simulate_virtual_club_match,
+    )
+    from core.math_engine import compute_extended_and_combo_markets
+
+    # 1) xPoints / Justice Table — detects overperforming & underperforming teams
+    standings = {
+        "is_grouped": False,
+        "tables": [{
+            "name": "",
+            "rows": [
+                {"position": 1, "team_id": 10, "team_name": "Lucky FC", "played": 15, "points": 36, "gf": 20, "ga": 18},
+                {"position": 2, "team_id": 20, "team_name": "Unlucky Utd", "played": 15, "points": 18, "gf": 30, "ga": 14},
+                {"position": 3, "team_id": 30, "team_name": "Balanced SC", "played": 15, "points": 22, "gf": 21, "ga": 20},
+            ],
+        }],
+    }
+    ratings = {
+        10: {"goals_for": 1.25, "goals_against": 1.25},
+        20: {"goals_for": 2.05, "goals_against": 0.90},
+        30: {"goals_for": 1.40, "goals_against": 1.30},
+    }
+    jt = compute_justice_table(standings, ratings_by_team=ratings)
+    assert jt["available"] is True and len(jt["rows"]) == 3
+    assert jt["rows"][0]["team_name"] == "Unlucky Utd"
+    assert jt["most_undervalued"]["team_name"] == "Unlucky Utd" and jt["most_undervalued"]["status"] == "UNDERVALUED"
+    assert jt["most_overvalued"]["team_name"] == "Lucky FC" and jt["most_overvalued"]["status"] == "OVERVALUED"
+
+    # 2) Club vs Club 6-axis Radar + Virtual Match Simulation
+    c1 = build_team_radar_summary(
+        1, {"name": "Arsenal", "country": "England"},
+        {"goals_for": 2.1, "goals_against": 0.85, "global_rating": 2030, "global_rank": 3, "attack": 1.35, "defence": 0.65, "effective_matches": 40},
+        {"overall": {"points_per_match": 2.3}, "home": {"points_per_match": 2.6}, "away": {"points_per_match": 2.0}},
+        {"score": 25, "days_rest": 6.0, "matches_14d": 2, "label": "Норма", "xg_mult": 1.0},
+        [{"market_value_eur": 90_000_000, "availability": "available"}],
+        clubelo_val=2020.0,
+    )
+    c2 = build_team_radar_summary(
+        2, {"name": "Midtable FC", "country": "England"},
+        {"goals_for": 1.1, "goals_against": 1.55, "global_rating": 1620, "global_rank": 85, "attack": 0.90, "defence": 1.15, "effective_matches": 38},
+        {"overall": {"points_per_match": 1.1}, "home": {"points_per_match": 1.3}, "away": {"points_per_match": 0.9}},
+        {"score": 78, "days_rest": 2.5, "matches_14d": 5, "label": "Перегруз", "xg_mult": 0.935},
+        [{"market_value_eur": 20_000_000, "availability": "injured"}],
+        clubelo_val=1610.0,
+    )
+    assert len(c1["axes"]) == 6 and len(c2["axes"]) == 6
+    assert c1["axes"][0]["score"] > c2["axes"][0]["score"]
+    sim = simulate_virtual_club_match(c1, c2, neutral_ground=True)
+    assert sim["p_club1_pct"] > sim["p_club2_pct"] and len(sim["top_scores"]) >= 3
+
+    # 3) Player vs Player 6-axis Radar
+    p_rad = build_player_radar_summary(
+        101,
+        {"name": "E. Haaland", "specific_position": "ST", "market_value_eur": 180_000_000, "current_team": {"id": 10, "name": "Man City"}},
+        {"totals": {"matches": 10, "minutes": 880, "goals": 11, "assists": 2, "shots": 42, "xg": 9.4, "xa": 1.8, "avg_bsd_rating": 7.9}, "matches": []},
+    )
+    assert len(p_rad["axes"]) == 6 and p_rad["metrics"]["g_per_90"] > 1.0
+
+    # 4) Extended Totals, Handicaps, 1st Half & 5x5 Scoreline Heatmap Matrix
+    ext = compute_extended_and_combo_markets(1.9, 1.05)
+    assert len(ext["totals_handicaps"]) == 15
+    assert len(ext["score_matrix"]) == 5 and all(len(row) == 5 for row in ext["score_matrix"])
+    assert sum(sum(row) for row in ext["score_matrix"]) > 85.0
+
+
 if __name__ == "__main__":
+    test_v38_analytics_and_product_features()
     test_v37_bzzoiro_reserves_complete()
     test_v36_global_and_stage2_features()
     test_v35_analytics_powerups()

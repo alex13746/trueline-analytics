@@ -647,4 +647,59 @@ def compute_extended_and_combo_markets(
                 except (TypeError, ValueError):
                     pass
 
-    return {"extended": extended, "combos": combos, "corners": corners}
+    # 4. Расширенные тоталы, Индивидуальные тоталы, Азиатские форы и 1-й тайм
+    p_o15 = sum(p for (h, a), p in matrix.items() if (h + a) >= 2)
+    p_o25 = sum(p for (h, a), p in matrix.items() if (h + a) >= 3)
+    p_o35 = sum(p for (h, a), p in matrix.items() if (h + a) >= 4)
+    p_h_o05 = sum(p for (h, a), p in matrix.items() if h >= 1)
+    p_h_o15 = sum(p for (h, a), p in matrix.items() if h >= 2)
+    p_a_o05 = sum(p for (h, a), p in matrix.items() if a >= 1)
+    p_a_o15 = sum(p for (h, a), p in matrix.items() if a >= 2)
+
+    p_h_m15 = sum(p for (h, a), p in matrix.items() if (h - a) >= 2)
+    p_a_m15 = sum(p for (h, a), p in matrix.items() if (a - h) >= 2)
+    # Азиатская фора -1.0 (вероятность выигрыша без учёта возврата при победе ровно в 1 мяч)
+    p_h_eq1 = sum(p for (h, a), p in matrix.items() if (h - a) == 1)
+    p_a_eq1 = sum(p for (h, a), p in matrix.items() if (a - h) == 1)
+    p_h_m10_nv = p_h_m15 / max(1e-6, 1.0 - p_h_eq1)
+    p_a_m10_nv = p_a_m15 / max(1e-6, 1.0 - p_a_eq1)
+    p_h_p15 = sum(p for (h, a), p in matrix.items() if (h - a) >= -1)
+    p_a_p15 = sum(p for (h, a), p in matrix.items() if (a - h) >= -1)
+
+    # 1-й тайм (~44% от ожидаемых голов каждой команды)
+    l1_h = max(0.08, 0.44 * lambda_home)
+    l1_a = max(0.08, 0.44 * lambda_away)
+    p_1h_o15 = 1.0 - math.exp(-(l1_h + l1_a)) * (1.0 + l1_h + l1_a)
+    p_1h_btts = (1.0 - math.exp(-l1_h)) * (1.0 - math.exp(-l1_a))
+
+    totals_and_handicaps = [
+        _mk_row("ТБ 1.5 гола", p_o15, None, "TOT:O15"),
+        _mk_row("ТБ 2.5 гола", p_o25, None, "TOT:O25"),
+        _mk_row("ТБ 3.5 гола", p_o35, None, "TOT:O35"),
+        _mk_row("ИТБ1 0.5 (Хозяева забьют)", p_h_o05, None, "TT:H_O05"),
+        _mk_row("ИТБ1 1.5 (Хозяева 2+ гола)", p_h_o15, None, "TT:H_O15"),
+        _mk_row("ИТБ2 0.5 (Гости забьют)", p_a_o05, None, "TT:A_O05"),
+        _mk_row("ИТБ2 1.5 (Гости 2+ гола)", p_a_o15, None, "TT:A_O15"),
+        _mk_row("Фора 1 (−1.5)", p_h_m15, None, "AH:H_M15"),
+        _mk_row("Фора 1 (−1.0) без возврата", p_h_m10_nv, None, "AH:H_M10"),
+        _mk_row("Фора 1 (+1.5)", p_h_p15, None, "AH:H_P15"),
+        _mk_row("Фора 2 (−1.5)", p_a_m15, None, "AH:A_M15"),
+        _mk_row("Фора 2 (−1.0) без возврата", p_a_m10_nv, None, "AH:A_M10"),
+        _mk_row("Фора 2 (+1.5)", p_a_p15, None, "AH:A_P15"),
+        _mk_row("1-й тайм: ТБ 1.5", p_1h_o15, None, "1H:O15"),
+        _mk_row("1-й тайм: Обе забьют", p_1h_btts, None, "1H:BTTS"),
+    ]
+
+    # 5. Матрица вероятностей точных счетов 5×5 (0..4 × 0..4)
+    score_matrix = [
+        [round(matrix.get((hg, ag), 0.0) * 100.0, 1) for ag in range(5)]
+        for hg in range(5)
+    ]
+
+    return {
+        "extended": extended,
+        "combos": combos,
+        "corners": corners,
+        "totals_handicaps": totals_and_handicaps,
+        "score_matrix": score_matrix,
+    }
