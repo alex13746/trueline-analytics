@@ -313,6 +313,7 @@ class BzzoiroClient:
         date_from: str | None = None,
         date_to: str | None = None,
         league_id: int | None = None,
+        season_id: int | None = None,
         status: str | None = None,
         limit: int = 200,
         max_pages: int = 2,
@@ -326,6 +327,7 @@ class BzzoiroClient:
                     "date_from": date_from,
                     "date_to": date_to,
                     "league_id": league_id,
+                    "season_id": season_id,
                     "status": status,
                     "limit": min(200, limit),
                     "offset": offset,
@@ -348,7 +350,7 @@ class BzzoiroClient:
             cache_ttl=15,
         )
         if isinstance(res, dict):
-            return res.get("results") or res.get("data") or []
+            return res.get("results") or res.get("events") or res.get("data") or []
         return res if isinstance(res, list) else []
 
     async def get_event_detail(self, event_id: int) -> dict | None:
@@ -448,6 +450,97 @@ class BzzoiroClient:
         )
         return res if isinstance(res, dict) else None
 
+    async def get_league_detail(self, league_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/leagues/{int(league_id)}/", cache_ttl=3600, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_league_current_season(self, league_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/leagues/{int(league_id)}/season/", cache_ttl=3600, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_league_standings(self, league_id: int, season_id: int | None = None) -> dict | None:
+        res = await self._get(
+            f"/api/v2/leagues/{int(league_id)}/standings/",
+            params={"season_id": season_id},
+            cache_ttl=600,
+            allow_404=True,
+        )
+        return res if isinstance(res, dict) else None
+
+    async def get_league_top(
+        self,
+        league_id: int,
+        stat: str = "scorers",
+        season_id: int | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        clean_stat = stat if stat in ("scorers", "assists", "yellowcards", "redcards", "fouls") else "scorers"
+        res = await self._get(
+            f"/api/v2/leagues/{int(league_id)}/top/{clean_stat}/",
+            params={"season_id": season_id, "limit": min(50, max(5, limit))},
+            cache_ttl=600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("results") or res.get("players") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_league_bestxi(
+        self,
+        league_id: int,
+        season_id: int,
+        round_number: int | None = None,
+    ) -> dict | None:
+        path = (
+            f"/api/v2/leagues/{int(league_id)}/bestxi/{int(season_id)}/{int(round_number)}/"
+            if round_number
+            else f"/api/v2/leagues/{int(league_id)}/bestxi/{int(season_id)}/"
+        )
+        res = await self._get(path, cache_ttl=1800, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_event_stats(self, event_id: int, is_live: bool = False) -> dict | None:
+        res = await self._get(
+            f"/api/v2/events/{int(event_id)}/stats/",
+            cache_ttl=25 if is_live else 600,
+            allow_404=True,
+        )
+        return res if isinstance(res, dict) else None
+
+    async def get_event_incidents(self, event_id: int, is_live: bool = False) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/events/{int(event_id)}/incidents/",
+            cache_ttl=25 if is_live else 600,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("incidents") or res.get("results") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+    async def get_event_commentary(self, event_id: int, order: str = "desc", is_live: bool = False) -> dict | None:
+        res = await self._get(
+            f"/api/v2/events/{int(event_id)}/commentary/",
+            params={"order": order},
+            cache_ttl=25 if is_live else 600,
+            allow_404=True,
+        )
+        return res if isinstance(res, dict) else None
+
+    async def get_event_h2h(self, event_id: int) -> dict | None:
+        res = await self._get(f"/api/v2/events/{int(event_id)}/h2h/", cache_ttl=3600, allow_404=True)
+        return res if isinstance(res, dict) else None
+
+    async def get_event_player_stats(self, event_id: int, is_live: bool = False) -> list[dict]:
+        res = await self._get(
+            f"/api/v2/events/{int(event_id)}/player-stats/",
+            cache_ttl=60 if is_live else 1800,
+            allow_404=True,
+        )
+        if isinstance(res, dict):
+            return res.get("players") or res.get("player_stats") or res.get("results") or res.get("data") or []
+        return res if isinstance(res, list) else []
+
+
 
 def parse_bzzoiro_event(raw: dict, leagues_by_id: dict[int, dict] | None = None) -> dict | None:
     """Нормализует объект события Bzzoiro API v2 во внутренний формат TrueLine."""
@@ -506,10 +599,11 @@ def parse_bzzoiro_event(raw: dict, leagues_by_id: dict[int, dict] | None = None)
         }
 
     venue_raw = raw.get("venue") if isinstance(raw.get("venue"), dict) else {}
+    venue_id_top = _to_int(raw.get("venue_id"))
     venue_info = None
-    if venue_raw:
+    if venue_raw or venue_id_top:
         venue_info = {
-            "id": _to_int(venue_raw.get("id")),
+            "id": _to_int(venue_raw.get("id")) or venue_id_top,
             "name": str(venue_raw.get("name") or ""),
             "city": str(venue_raw.get("city") or ""),
             "capacity": _to_int(venue_raw.get("capacity")),
@@ -549,9 +643,9 @@ def parse_bzzoiro_event(raw: dict, leagues_by_id: dict[int, dict] | None = None)
         "penalty_shootout": raw.get("penalty_shootout"),
         "current_minute": _to_int(raw.get("current_minute")),
         "period": str(raw.get("period") or ""),
-        "derby": bool(raw.get("derby")),
-        "neutral_ground": bool(raw.get("neutral_ground")),
-        "travel_distance": _to_float(raw.get("travel_distance")),
+        "derby": bool(raw.get("is_local_derby") or raw.get("derby")),
+        "neutral_ground": bool(raw.get("is_neutral_ground") or raw.get("neutral_ground")),
+        "travel_distance": _to_float(raw.get("travel_distance_km") if raw.get("travel_distance_km") is not None else raw.get("travel_distance")),
         "has_xg": bool(raw.get("has_xg")),
         "previous_leg_event_id": _to_int(raw.get("previous_leg_event_id")),
         "replaced_by": _to_int(raw.get("replaced_by")),
@@ -847,3 +941,279 @@ def extract_team_motivation(projections_payload: dict | None, team_id: int) -> d
                 "remaining": _to_int(t.get("remaining")),
             }
     return None
+
+
+def clean_shotmap(raw_shots: list[dict] | None) -> list[dict]:
+    """
+    Очищает карту ударов строго по правилам документации Bzzoiro API v2:
+    - Исключает удары послематчевой серии пенальти (sit == "shootout").
+    - Дедуплицирует повторные строки (одинаковые сторона, минута и player_id).
+    - Нормализует координаты pos (0-100 x 0-100), тип удара, xG и xg_estimated.
+    """
+    if not isinstance(raw_shots, list):
+        return []
+    seen: set[tuple] = set()
+    cleaned: list[dict] = []
+
+    for s in raw_shots:
+        if not isinstance(s, dict):
+            continue
+        sit = str(s.get("sit") or s.get("situation") or "").strip().lower()
+        if sit == "shootout":
+            continue
+
+        is_home = bool(s.get("home")) if s.get("home") is not None else (str(s.get("team") or "").lower() == "home")
+        minute = _to_float(s.get("min") if s.get("min") is not None else s.get("minute"))
+        pid = _to_int(s.get("player_id") or (s.get("player") or {}).get("id") if isinstance(s.get("player"), dict) else s.get("player_id"))
+
+        # Дедупликация дублей (side, minute, player_id)
+        if pid is not None and minute is not None:
+            sig = (is_home, int(minute), pid)
+            if sig in seen:
+                continue
+            seen.add(sig)
+
+        pos = s.get("pos") if isinstance(s.get("pos"), dict) else {}
+        x = _to_float(pos.get("x") if pos else s.get("x"))
+        y = _to_float(pos.get("y") if pos else s.get("y"))
+        if x is None or y is None:
+            continue
+
+        # Гарантируем попадание в 0..100
+        x = max(0.0, min(100.0, x))
+        y = max(0.0, min(100.0, y))
+        shot_type = str(s.get("type") or s.get("shot_type") or "miss").strip().lower()
+        xg_val = _to_float(s.get("xg"))
+        xgot_val = _to_float(s.get("xgot"))
+        p_name = str(
+            s.get("player_name")
+            or ((s.get("player") or {}).get("name") if isinstance(s.get("player"), dict) else "")
+            or ""
+        )
+
+        cleaned.append({
+            "player_id": pid,
+            "player_name": p_name,
+            "home": is_home,
+            "min": int(minute) if minute is not None else 0,
+            "type": shot_type,  # goal | save | miss | block | post
+            "sit": sit,
+            "body": str(s.get("body") or ""),
+            "x": round(x, 1),
+            "y": round(y, 1),
+            "xg": round(xg_val, 3) if xg_val is not None else None,
+            "xgot": round(xgot_val, 3) if xgot_val is not None else None,
+            "xg_estimated": s.get("xg_estimated"),
+        })
+
+    cleaned.sort(key=lambda r: (r["min"], 0 if r["type"] == "goal" else 1))
+    return cleaned
+
+
+def normalize_momentum(raw_momentum: list[dict] | None) -> dict:
+    """
+    Нормализует график давления (Momentum):
+    в Bzzoiro значения v не имеют жёсткой шкалы (бывают от -215 до +315),
+    поэтому рассчитываем max_abs отдельно для каждого матча.
+    """
+    if not isinstance(raw_momentum, list) or not raw_momentum:
+        return {"max_abs": 100.0, "points": []}
+    pts: list[dict] = []
+    max_abs = 40.0
+    for item in raw_momentum:
+        if not isinstance(item, dict):
+            continue
+        m = _to_float(item.get("m") if item.get("m") is not None else item.get("minute"))
+        v = _to_float(item.get("v") if item.get("v") is not None else item.get("value"))
+        if m is None or v is None:
+            continue
+        max_abs = max(max_abs, abs(v))
+        pts.append({"m": m, "v": round(v, 1)})
+    pts.sort(key=lambda p: p["m"])
+    return {"max_abs": round(max_abs, 1), "points": pts}
+
+
+def normalize_player_stats_rows(raw_rows: list[dict] | None, home_team_id: int = 0, away_team_id: int = 0) -> dict:
+    """
+    Фильтрует игроков по minutes_played > 0 (исключая невышедших запасных с нулями)
+    и группирует по командам с BSD Rating и расшифровкой категорий.
+    """
+    home_list: list[dict] = []
+    away_list: list[dict] = []
+    other_list: list[dict] = []
+
+    for r in (raw_rows or []):
+        if not isinstance(r, dict):
+            continue
+        mins = _to_int(r.get("minutes_played")) or 0
+        if mins <= 0:
+            continue
+
+        p_obj = r.get("player") if isinstance(r.get("player"), dict) else {}
+        pid = _to_int(r.get("player_id") or p_obj.get("id"))
+        tid = _to_int(r.get("team_id") or (r.get("team") or {}).get("id") if isinstance(r.get("team"), dict) else r.get("team_id")) or 0
+        name = str(r.get("player_name") or p_obj.get("name") or r.get("name") or f"Player #{pid or '?'}")
+        pos = str(r.get("position") or r.get("specific_position") or p_obj.get("position") or "")
+        bsd = _to_float(r.get("bsd_rating"))
+        rat = _to_float(r.get("rating"))
+        bd = r.get("bsd_rating_breakdown") if isinstance(r.get("bsd_rating_breakdown"), dict) else None
+
+        row = {
+            "player_id": pid,
+            "photo": bzzoiro_img_url("player", pid, transparent=True, sor=True),
+            "name": name,
+            "team_id": tid,
+            "position": pos,
+            "minutes": mins,
+            "bsd_rating": round(bsd, 2) if bsd is not None else None,
+            "rating": round(rat, 2) if rat is not None else None,
+            "breakdown": bd,
+            "goals": _to_int(r.get("goals")) or 0,
+            "assists": _to_int(r.get("assists") or r.get("goal_assist")) or 0,
+            "shots": _to_int(r.get("total_shots") or r.get("shots")) or 0,
+            "xg": round(_to_float(r.get("expected_goals") or r.get("xg")) or 0.0, 2),
+            "xa": round(_to_float(r.get("expected_assists") or r.get("xa")) or 0.0, 2),
+            "key_passes": _to_int(r.get("key_passes") or r.get("key_pass")) or 0,
+            "market_value_eur": _to_int(r.get("market_value_eur")),
+        }
+
+        if home_team_id and tid == home_team_id:
+            home_list.append(row)
+        elif away_team_id and tid == away_team_id:
+            away_list.append(row)
+        elif r.get("is_home") is True or str(r.get("side") or "").lower() == "home":
+            home_list.append(row)
+        elif r.get("is_home") is False or str(r.get("side") or "").lower() == "away":
+            away_list.append(row)
+        else:
+            other_list.append(row)
+
+    sort_key = lambda x: (x["bsd_rating"] if x["bsd_rating"] is not None else (x["rating"] or 0.0), x["minutes"])
+    home_list.sort(key=sort_key, reverse=True)
+    away_list.sort(key=sort_key, reverse=True)
+    other_list.sort(key=sort_key, reverse=True)
+    return {"home": home_list, "away": away_list, "other": other_list}
+
+
+def _parse_form_field_to_list(form_val) -> list[str]:
+    """Нормализует поле form из таблицы (строка 'WWDLW' или список ['W','D',...]) в последние 5 матчей."""
+    if isinstance(form_val, list):
+        chars = [str(c).upper()[:1] for c in form_val if str(c).upper()[:1] in ("W", "D", "L")]
+        return chars[-5:]
+    if isinstance(form_val, str) and form_val.strip():
+        chars = [c for c in form_val.strip().upper() if c in ("W", "D", "L")]
+        return chars[-5:]
+    return []
+
+
+def parse_standings_to_team_form(standings_payload: dict | None) -> dict[int, dict]:
+    """
+    Извлекает сводку (ppg_all, matches_all, gf_all, ga_all, form5, position, points) для всех клубов лиги
+    из одного вызова /api/v2/leagues/{id}/standings/, чтобы заполнять PPG и Форму во всём Скринере без лишних запросов.
+    """
+    if not isinstance(standings_payload, dict):
+        return {}
+
+    tables_rows: list[dict] = []
+    if isinstance(standings_payload.get("standings"), list):
+        tables_rows.extend(standings_payload["standings"])
+    elif isinstance(standings_payload.get("results"), list):
+        tables_rows.extend(standings_payload["results"])
+    if isinstance(standings_payload.get("groups"), list):
+        for g in standings_payload["groups"]:
+            if isinstance(g, dict):
+                tables_rows.extend(g.get("standings") or g.get("rows") or g.get("teams") or [])
+
+    out: dict[int, dict] = {}
+    for row in tables_rows:
+        if not isinstance(row, dict):
+            continue
+        t_obj = row.get("team") if isinstance(row.get("team"), dict) else {}
+        tid = _to_int(row.get("team_id") or t_obj.get("id"))
+        if not tid:
+            continue
+        played = _to_int(row.get("played") or row.get("matches")) or 0
+        pts = _to_int(row.get("points") if row.get("points") is not None else row.get("pts")) or 0
+        gf = _to_int(row.get("goals_for") if row.get("goals_for") is not None else row.get("gf"))
+        ga = _to_int(row.get("goals_against") if row.get("goals_against") is not None else row.get("ga"))
+        ppg = round(pts / played, 2) if played > 0 else None
+        f5 = _parse_form_field_to_list(row.get("form") or row.get("recent_form"))
+        out[tid] = {
+            "position": _to_int(row.get("position") or row.get("rank")),
+            "points": pts,
+            "matches_all": played,
+            "ppg_all": ppg,
+            "gf_all": round(gf / played, 2) if (played > 0 and gf is not None) else None,
+            "ga_all": round(ga / played, 2) if (played > 0 and ga is not None) else None,
+            "form5": f5,
+            "streaks": [],
+        }
+    return out
+
+
+def normalize_standings_payload(standings_payload: dict | None) -> dict:
+    """
+    Унифицирует ответ /api/v2/leagues/{id}/standings/ для как плоской таблицы, так и группового турнира.
+    Добавляет логотипы команд и сохраняет зоны квалификации/вылета и флаг live.
+    """
+    if not isinstance(standings_payload, dict):
+        return {"is_grouped": False, "tables": [], "zones": []}
+
+    def _norm_row(r: dict) -> dict:
+        t_obj = r.get("team") if isinstance(r.get("team"), dict) else {}
+        tid = _to_int(r.get("team_id") or t_obj.get("id")) or 0
+        tname = str(r.get("team_name") or t_obj.get("name") or r.get("name") or f"Team #{tid}")
+        played = _to_int(r.get("played") or r.get("matches")) or 0
+        won = _to_int(r.get("won") if r.get("won") is not None else r.get("wins")) or 0
+        drawn = _to_int(r.get("drawn") if r.get("drawn") is not None else r.get("draws")) or 0
+        lost = _to_int(r.get("lost") if r.get("lost") is not None else r.get("losses")) or 0
+        gf = _to_int(r.get("goals_for") if r.get("goals_for") is not None else r.get("gf")) or 0
+        ga = _to_int(r.get("goals_against") if r.get("goals_against") is not None else r.get("ga")) or 0
+        gd = _to_int(r.get("goal_diff") if r.get("goal_diff") is not None else r.get("gd"))
+        if gd is None:
+            gd = gf - ga
+        pts = _to_int(r.get("points") if r.get("points") is not None else r.get("pts")) or 0
+        zone = r.get("zone") if isinstance(r.get("zone"), dict) else None
+        return {
+            "position": _to_int(r.get("position") or r.get("rank")) or 0,
+            "team_id": tid,
+            "team_name": tname,
+            "logo": bzzoiro_img_url("team", tid),
+            "played": played,
+            "won": won,
+            "drawn": drawn,
+            "lost": lost,
+            "gf": gf,
+            "ga": ga,
+            "gd": gd,
+            "points": pts,
+            "ppg": round(pts / played, 2) if played > 0 else 0.0,
+            "form": _parse_form_field_to_list(r.get("form") or r.get("recent_form")),
+            "live": bool(r.get("live")),
+            "zone": zone,
+        }
+
+    groups = standings_payload.get("groups")
+    if isinstance(groups, list) and groups:
+        zones_map = standings_payload.get("zones") if isinstance(standings_payload.get("zones"), dict) else {}
+        tables = []
+        for g in groups:
+            if not isinstance(g, dict):
+                continue
+            gname = str(g.get("name") or g.get("group_name") or "Группа")
+            grows = [_norm_row(x) for x in (g.get("standings") or g.get("rows") or []) if isinstance(x, dict)]
+            tables.append({
+                "name": gname,
+                "rows": grows,
+                "zones": zones_map.get(gname) or g.get("zones") or [],
+            })
+        return {"is_grouped": True, "tables": tables, "zones": []}
+
+    raw_rows = standings_payload.get("standings") or standings_payload.get("results") or []
+    rows = [_norm_row(x) for x in raw_rows if isinstance(x, dict)]
+    zones = standings_payload.get("zones") if isinstance(standings_payload.get("zones"), list) else []
+    return {
+        "is_grouped": False,
+        "tables": [{"name": "", "rows": rows, "zones": zones}] if rows else [],
+        "zones": zones,
+    }

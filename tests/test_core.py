@@ -364,7 +364,88 @@ def test_bzzoiro_v3_pipeline_and_math() -> None:
     assert mot is not None and mot["title_pct"] == 68.0 and mot["qual_pct"] == 97.0
 
 
+
+
+def test_bzzoiro_stage2_match_center_and_standings() -> None:
+    from collectors.bzzoiro import (
+        clean_shotmap,
+        normalize_momentum,
+        normalize_player_stats_rows,
+        normalize_standings_payload,
+        parse_bzzoiro_event,
+        parse_standings_to_team_form,
+    )
+
+    # 1) Real Bzzoiro keys (is_local_derby, is_neutral_ground, travel_distance_km, venue_id)
+    ev = parse_bzzoiro_event({
+        "id": 654414,
+        "league_id": 68,
+        "home_team_id": 718,
+        "home_team": "Thailand",
+        "away_team_id": 2249,
+        "away_team": "Indonesia",
+        "event_date": "2026-12-20T15:00:00+00:00",
+        "status": "upcoming",
+        "is_local_derby": True,
+        "is_neutral_ground": True,
+        "travel_distance_km": 2300.5,
+        "venue_id": 531,
+    })
+    assert ev is not None
+    assert ev["derby"] is True
+    assert ev["neutral_ground"] is True
+    assert ev["travel_distance"] == 2300.5
+    assert ev["venue"] is not None and ev["venue"]["id"] == 531
+
+    # 2) Shotmap cleaning: drop shootouts + dedupe (home, min, player_id)
+    shots = clean_shotmap([
+        {"player_id": 10, "home": True, "min": 23, "type": "goal", "sit": "assisted", "pos": {"x": 88.2, "y": 44.1}, "xg": 0.34, "xgot": 0.61, "xg_estimated": False},
+        # Duplicate row for same player/minute/side
+        {"player_id": 10, "home": True, "min": 23, "type": "goal", "sit": "open-play", "pos": {"x": 88.0, "y": 44.0}, "xg": 0.30, "xg_estimated": False},
+        # Shootout attempt must be excluded
+        {"player_id": 11, "home": False, "min": 121, "type": "goal", "sit": "shootout", "pos": {"x": 89.0, "y": 50.0}, "xg": None},
+        {"player_id": 22, "home": False, "min": 67, "type": "save", "sit": "corner", "pos": {"x": 91.5, "y": 52.0}, "xg": 0.18, "xg_estimated": True},
+    ])
+    assert len(shots) == 2
+    assert shots[0]["type"] == "goal" and shots[1]["type"] == "save"
+
+    # 3) Momentum normalization (unbounded v)
+    mom = normalize_momentum([
+        {"m": 1, "v": 15},
+        {"m": 45.5, "v": -215},
+        {"m": 88, "v": 315},
+    ])
+    assert mom["max_abs"] == 315.0 and len(mom["points"]) == 3
+
+    # 4) Player BSD ratings: filter minutes_played > 0 and sort desc
+    ps = normalize_player_stats_rows([
+        {"player_id": 1, "player_name": "Unused Sub", "team_id": 18, "minutes_played": 0, "rating": None, "bsd_rating": None},
+        {"player_id": 2, "player_name": "Star FW", "team_id": 18, "position": "F", "minutes_played": 90, "bsd_rating": 8.4, "goals": 2, "bsd_rating_breakdown": {"attacking": 1.2}},
+        {"player_id": 3, "player_name": "Mid", "team_id": 18, "position": "M", "minutes_played": 78, "bsd_rating": 7.1, "goals": 0},
+        {"player_id": 4, "player_name": "Away GK", "team_id": 8, "position": "G", "minutes_played": 90, "bsd_rating": 7.6},
+    ], home_team_id=18, away_team_id=8)
+    assert len(ps["home"]) == 2 and ps["home"][0]["name"] == "Star FW"
+    assert len(ps["away"]) == 1 and ps["away"][0]["bsd_rating"] == 7.6
+
+    # 5) Standings normalization & form backfill
+    st_payload = {
+        "standings": [
+            {"position": 1, "team_id": 18, "team_name": "Arsenal", "played": 15, "won": 11, "drawn": 3, "lost": 1, "goals_for": 33, "goals_against": 11, "points": 36, "form": "WWDWW", "live": True, "zone": {"key": "cl", "label": "Champions League", "type": "qualification"}},
+            {"position": 20, "team_id": 99, "team_name": "Bottom FC", "played": 15, "won": 2, "drawn": 3, "lost": 10, "goals_for": 10, "goals_against": 30, "points": 9, "form": "LLDLL", "zone": {"key": "rel", "label": "Relegation", "type": "relegation"}},
+        ],
+        "zones": [{"key": "cl", "label": "Champions League", "type": "qualification", "from": 1, "to": 4}],
+    }
+    norm_st = normalize_standings_payload(st_payload)
+    assert norm_st["is_grouped"] is False and len(norm_st["tables"][0]["rows"]) == 2
+    assert norm_st["tables"][0]["rows"][0]["live"] is True
+    assert norm_st["tables"][0]["rows"][0]["ppg"] == 2.4
+
+    tf = parse_standings_to_team_form(st_payload)
+    assert tf[18]["ppg_all"] == 2.4 and tf[18]["form5"] == ["W", "W", "D", "W", "W"]
+
+
 if __name__ == "__main__":
+    test_bzzoiro_stage2_match_center_and_standings()
     test_bzzoiro_v3_pipeline_and_math()
     test_form_engine_dedupe_and_team_ids()
     test_build_accuracy_series()

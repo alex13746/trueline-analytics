@@ -13,6 +13,7 @@ from collectors.bzzoiro import (
     parse_bzzoiro_event,
     parse_bzzoiro_event_odds_payload,
     parse_bzzoiro_form_to_split,
+    parse_standings_to_team_form,
 )
 from collectors.sports_news import find_match_news, sync_sports_news_to_db
 from collectors.sstats import SStatsClient, parse_sstats_game
@@ -179,6 +180,14 @@ class AnalyticsPipeline:
 
         parsed_list.sort(key=lambda x: (0 if x["league_id"] in top_ids else 1, x["kickoff_at"]))
 
+        # 3b. Подтягиваем таблицы Топ-лиг (1 запрос на лигу, кэш 10 мин), чтобы заполнить PPG и Форму (5)
+        #     сразу для ВСЕХ 40+ матчей Топ-лиг в Скринере, а не только для первых 14.
+        standings_form_by_team: dict[int, dict] = {}
+        for lid in list(top_ids)[:11]:
+            st_raw = await self.bzz.get_league_standings(lid)
+            if st_raw:
+                standings_form_by_team.update(parse_standings_to_team_form(st_raw))
+
         synced = 0
         enriched_deep = 0
         full_data_cnt = 0
@@ -276,13 +285,21 @@ class AnalyticsPipeline:
                 if combined_inj:
                     match.injuries_json = json.dumps(combined_inj[:20], ensure_ascii=False)
 
+            # Если матч вне первой волны глубокого обогащения, заполняем PPG и форму из таблицы лиги
+            if not home_split and h_tid in standings_form_by_team:
+                home_split = dict(standings_form_by_team[h_tid])
+            if not away_split and a_tid in standings_form_by_team:
+                away_split = dict(standings_form_by_team[a_tid])
+
             # Заполняем поля БД из сплитов и рейтингов
             if home_split:
                 match.home_ppg_all = home_split.get("ppg_all")
-                match.home_ppg_home = home_split.get("ppg_home")
+                if home_split.get("ppg_home") is not None:
+                    match.home_ppg_home = home_split.get("ppg_home")
             if away_split:
                 match.away_ppg_all = away_split.get("ppg_all")
-                match.away_ppg_away = away_split.get("ppg_away")
+                if away_split.get("ppg_away") is not None:
+                    match.away_ppg_away = away_split.get("ppg_away")
 
             h_eff_cnt = int(round(float((hr or {}).get("effective_matches") or 0)))
             a_eff_cnt = int(round(float((ar or {}).get("effective_matches") or 0)))
