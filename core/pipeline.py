@@ -16,7 +16,14 @@ from collectors.bzzoiro import (
     parse_bzzoiro_form_to_split,
     parse_standings_to_team_form,
 )
-from collectors.ru_bridge import match_russian_team_to_bzz
+from collectors.footbolno import FootbolnoClient, pick_featured_russian_leagues
+from collectors.ru_bridge import (
+    _norm_club,
+    compute_multiyear_ru_team_stats,
+    has_cyrillic,
+    match_russian_team_to_bzz,
+    translate_russian_query,
+)
 from collectors.sports_news import find_match_news, sync_sports_news_to_db
 from collectors.sstats import SStatsClient, parse_sstats_game
 from config import settings
@@ -93,6 +100,7 @@ class AnalyticsPipeline:
         self.http = session
         self.bzz = BzzoiroClient(session)
         self.sstats = SStatsClient(session)
+        self.footbolno = FootbolnoClient(session)
         self.scout = AIScout()
         self.notary = TelegramNotary()
 
@@ -489,16 +497,52 @@ class AnalyticsPipeline:
         try:
             ru_leagues = await self.sstats.resolve_russian_leagues()
             ru_league_ids = [int(x["id"]) for x in ru_leagues]
-            if not ru_league_ids:
-                return {"synced_matches": 0, "full_data_both_teams": 0}
-
             bzz_ru_teams = await self.bzz.get_russian_teams() if settings.bzzoiro_api_key.strip() else []
+
+            # 1. Дополнительно подтягиваем многолетние CSV footbolno.ru (с 2016 года, без лимитов)
+            fb_ru_leagues = await self.footbolno.get_russian_leagues()
+            fb_featured = pick_featured_russian_leagues(fb_ru_leagues)
+            fb_all_matches: list[dict] = []
+            for flg in fb_featured[:3]:
+                fb_all_matches.extend(await self.footbolno.get_league_matches(int(flg["id"])))
+            fb_multiyear = compute_multiyear_ru_team_stats(fb_all_matches, window_games=30)
+
+            # 2. Загружаем расписание и кэфы РФ из SStats.net (если есть)
             fin_all: list[dict] = []
             up_all: list[dict] = []
             for lid in ru_league_ids[:3]:
                 f_raw, u_raw = await self.sstats.fetch_russian_league_bundle(lid, days_back=240, days_ahead=150)
                 fin_all.extend(p for r in f_raw if (p := parse_sstats_game(r)))
                 up_all.extend(p for r in u_raw if (p := parse_sstats_game(r)))
+
+            # 3. Если SStats не вернул предстоящих туров (или ФНЛ/Кубка), добираем из footbolno.ru
+            if not up_all and fb_all_matches:
+                now_utc = datetime.now(timezone.utc)
+                horizon_utc = now_utc + timedelta(days=150)
+                for fm in fb_all_matches:
+                    if fm["status"] == "SCHEDULED" and now_utc - timedelta(hours=3) <= fm["kickoff_at"] <= horizon_utc:
+                        up_all.append({
+                            "external_id": fm["external_id"],
+                            "league_id": fm["league_id"],
+                            "league_name": fm["league_name"],
+                            "country": "Russia",
+                            "season": 2026,
+                            "home_team_id": 0,
+                            "home_team": fm["home_team"],
+                            "away_team_id": 0,
+                            "away_team": fm["away_team"],
+                            "kickoff_at": fm["kickoff_at"],
+                            "status": "SCHEDULED",
+                            "referee": "",
+                            "home_goals": None,
+                            "away_goals": None,
+                            "inline_odds": {},
+                            "venue_fb": fm.get("venue") or "",
+                            "city_fb": fm.get("city") or "",
+                        })
+
+            if not up_all:
+                return {"synced_matches": 0, "full_data_both_teams": 0, "footbolno_history_games": len(fb_all_matches)}
 
             split_by_name, split_by_id, league_avgs = build_team_split_maps(fin_all)
 
@@ -512,6 +556,8 @@ class AnalyticsPipeline:
                 xg_a = parsed.pop("away_xg_avg", None)
                 g_wp_h = parsed.pop("glicko_win_prob_home", None)
                 g_wp_a = parsed.pop("glicko_win_prob_away", None)
+                venue_fb = parsed.pop("venue_fb", "")
+                city_fb = parsed.pop("city_fb", "")
 
                 res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
                 match = res.scalar_one_or_none()
@@ -558,6 +604,32 @@ class AnalyticsPipeline:
                         match.away_xg_avg = as_.gf_away if as_.gf_away is not None else as_.gf_all
                     match.away_xga_avg = as_.ga_away if as_.ga_away is not None else as_.ga_all
 
+                # Дообогащаем многолетней историей footbolno.ru (с 2016 года), чтобы не было "Мало данных"
+                def _fb_lookup(tname: str) -> dict | None:
+                    lat = translate_russian_query(tname) if has_cyrillic(tname) else tname
+                    return fb_multiyear.get(_norm_club(lat))
+
+                fb_h = _fb_lookup(match.home_team)
+                fb_a = _fb_lookup(match.away_team)
+                if fb_h:
+                    if (match.home_matches_played or 0) < 5:
+                        match.home_ppg_all = match.home_ppg_all or fb_h.get("ppg_all")
+                        match.home_ppg_home = match.home_ppg_home or fb_h.get("ppg_home")
+                        match.home_xg_avg = match.home_xg_avg or fb_h.get("gf_home") or fb_h.get("gf_all")
+                        match.home_xga_avg = match.home_xga_avg or fb_h.get("ga_home") or fb_h.get("ga_all")
+                        match.home_btts_pct = match.home_btts_pct or fb_h.get("btts_home") or fb_h.get("btts_all")
+                        match.home_over25_pct = match.home_over25_pct or fb_h.get("over25_home") or fb_h.get("over25_all")
+                    match.home_matches_played = max(match.home_matches_played or 0, int(fb_h.get("matches_all") or 0))
+                if fb_a:
+                    if (match.away_matches_played or 0) < 5:
+                        match.away_ppg_all = match.away_ppg_all or fb_a.get("ppg_all")
+                        match.away_ppg_away = match.away_ppg_away or fb_a.get("ppg_away")
+                        match.away_xg_avg = match.away_xg_avg or fb_a.get("gf_away") or fb_a.get("gf_all")
+                        match.away_xga_avg = match.away_xga_avg or fb_a.get("ga_away") or fb_a.get("ga_all")
+                        match.away_btts_pct = match.away_btts_pct or fb_a.get("btts_away") or fb_a.get("btts_all")
+                        match.away_over25_pct = match.away_over25_pct or fb_a.get("over25_away") or fb_a.get("over25_all")
+                    match.away_matches_played = max(match.away_matches_played or 0, int(fb_a.get("matches_all") or 0))
+
                 if (match.home_matches_played or 0) >= 5 and (match.away_matches_played or 0) >= 5:
                     full_both += 1
 
@@ -600,8 +672,8 @@ class AnalyticsPipeline:
                         "over25_home": hs.over25_pct_home if hs else None,
                         "btts_all": hs.btts_pct_all if hs else None,
                         "over25_all": hs.over25_pct_all if hs else None,
-                        "form5": hs.form_last5 if hs else [],
-                        "form_home5": hs.form_home5 if hs else [],
+                        "form5": (hs.form_last5 if (hs and hs.form_last5) else (fb_h.get("form5", []) if fb_h else [])),
+                        "form_home5": (hs.form_home5 if (hs and hs.form_home5) else (fb_h.get("form_home5", []) if fb_h else [])),
                         "streaks": hs.streaks if hs else [],
                     },
                     "away": {
@@ -615,8 +687,8 @@ class AnalyticsPipeline:
                         "over25_away": as_.over25_pct_away if as_ else None,
                         "btts_all": as_.btts_pct_all if as_ else None,
                         "over25_all": as_.over25_pct_all if as_ else None,
-                        "form5": as_.form_last5 if as_ else [],
-                        "form_away5": as_.form_away5 if as_ else [],
+                        "form5": (as_.form_last5 if (as_ and as_.form_last5) else (fb_a.get("form5", []) if fb_a else [])),
+                        "form_away5": (as_.form_away5 if (as_ and as_.form_away5) else (fb_a.get("form_away5", []) if fb_a else [])),
                         "streaks": as_.streaks if as_ else [],
                     },
                 }
@@ -625,6 +697,8 @@ class AnalyticsPipeline:
                     {
                         "provider": "sstats_ru",
                         "is_russian": True,
+                        "venue": ({"name": venue_fb, "city": city_fb} if venue_fb else existing_model.get("venue")),
+                        "footbolno_history_games": {"home": (fb_h or {}).get("matches_total_since_2016", 0), "away": (fb_a or {}).get("matches_total_since_2016", 0)},
                         "bzz_home_team_id": bzz_h_id,
                         "bzz_away_team_id": bzz_a_id,
                         "logos": {

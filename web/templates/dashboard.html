@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TrueLine Stats v3.3 — Футбольная аналитика</title>
+  <title>TrueLine Stats v3.4 — Футбольная аналитика</title>
   <style>
     :root {
       --bg:#f2f4f7;
@@ -501,7 +501,7 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>TrueLine <span style="color:#86efac;font-weight:700;">Stats</span></span>
-      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.3</span>
+      <span style="font-size:11px;color:#94a3b8;font-weight:600;">v3.4</span>
       <span id="hdr-mode" class="hdr-pill green">...</span>
       <span id="hdr-provider" class="hdr-pill">API: ...</span>
     </div>
@@ -689,8 +689,11 @@
             <div class="card-sub">Выберите топ-лигу кнопкой или найдите любой чемпионат мира в списке</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <select id="lg-all-select" onchange="if(this.value) loadLeagueHub(Number(this.value))" style="max-width:260px;">
-              <option value="">Выбрать любую лигу...</option>
+            <select id="lg-ru-select" onchange="if(this.value) loadLeagueHub(Number(this.value))" style="max-width:270px;border-color:#16a34a;">
+              <option value="">🇷🇺 Все турниры РФ (203)...</option>
+            </select>
+            <select id="lg-all-select" onchange="if(this.value) loadLeagueHub(Number(this.value))" style="max-width:250px;">
+              <option value="">🌍 Любая лига мира...</option>
             </select>
           </div>
         </div>
@@ -965,6 +968,10 @@
         </div>
       </div>
     </section>
+    <footer style="margin-top:26px;padding:12px 6px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <span>TrueLine Stats v3.4 · Статистический анализ футбола и Proof-of-Truth</span>
+      <span>Источник открытых данных РФ (CC BY 4.0): <a href="https://footbolno.ru/otkrytye-dannye" target="_blank" rel="noopener" style="color:var(--green-txt);font-weight:700;">footbolno.ru</a></span>
+    </footer>
   </main>
 
   <!-- MATCH DEEP DIVE MODAL -->
@@ -1356,8 +1363,14 @@
         `<button id="lg-pill-${lg.id}" class="lg-pill" onclick="loadLeagueHub(${lg.id})">${crestImg(lg.logo)}<span>${lg.name}</span></button>`
       ).join('');
 
+      const ruSel = document.getElementById('lg-ru-select');
+      if(ruSel){
+        const ruLgs = data.russian_leagues || [];
+        ruSel.innerHTML = '<option value="">🇷🇺 Все турниры РФ (' + ruLgs.length + ')...</option>' +
+          ruLgs.map(lg=>`<option value="${lg.id}">${lg.name}${lg.matches_count ? ' ('+lg.matches_count+' матчей)' : ''}</option>`).join('');
+      }
       const sel = document.getElementById('lg-all-select');
-      sel.innerHTML = '<option value="">Выбрать любую лигу (' + (data.all_leagues || []).length + ')...</option>' +
+      sel.innerHTML = '<option value="">🌍 Лиги мира (' + (data.all_leagues || []).length + ')...</option>' +
         (data.all_leagues || []).map(lg=>`<option value="${lg.id}">${lg.country ? lg.country + ' • ' : ''}${lg.name}</option>`).join('');
 
       // Сразу открываем первую топ-лигу (обычно АПЛ)
@@ -1386,6 +1399,10 @@
 
     async function loadLeagueTopStat(stat){
       if(!currentLeagueHub) return;
+      if(Number(currentLeagueId) < 0){
+        if(stat !== 'scorers') alert('Для российских турниров из открытой базы footbolno.ru доступна таблица бомбардиров.');
+        return;
+      }
       const sid = currentLeagueHub.season ? currentLeagueHub.season.id : '';
       const data = await api(`/api/leagues/${currentLeagueId}/top/${stat}${sid ? '?season_id='+sid : ''}`);
       if(!data) return;
@@ -1408,7 +1425,7 @@
               ${crestImg(lg.logo, 'crest-lg')}
               <div>
                 <div class="card-title" style="font-size:18px;">${lg.name}${lg.country ? ' <span style="color:var(--muted);font-weight:600;">· '+lg.country+'</span>' : ''}</div>
-                <div class="card-sub">Сезон: <b>${sn.name || sn.year || 'текущий'}</b></div>
+                <div class="card-sub">Сезон: <b>${sn.name || sn.year || 'текущий'}</b>${lg.total_history_matches ? ' · В архиве матчей с 2016г: <b>'+Number(lg.total_history_matches).toLocaleString()+'</b>' : ''}${lg.source_url ? ' · <a href="'+lg.source_url+'" target="_blank" rel="noopener" style="color:var(--green-txt);font-weight:700;">Источник: footbolno.ru (CC BY 4.0)</a>' : ''}</div>
               </div>
             </div>
           </div>
@@ -1566,6 +1583,7 @@
             <div class="live-meta"><span>${e.round || 'Матч'}</span><span class="mono">${e.kickoff_msk} МСК</span></div>
             <div class="live-row"><span class="team-line">${crestImg(e.home_logo)}<b>${e.home_team}</b></span><span class="live-sc">${isRes && e.home_goals!==null ? e.home_goals : ''}</span></div>
             <div class="live-row"><span class="team-line">${crestImg(e.away_logo)}<span>${e.away_team}</span></span><span class="live-sc">${isRes && e.away_goals!==null ? e.away_goals : ''}</span></div>
+            ${e.extra_meta ? `<div style="font-size:10.5px;color:var(--muted);margin-top:4px;border-top:1px dashed var(--border);padding-top:3px;">${e.extra_meta}</div>` : ''}
           </div>`).join('');
         };
         panelHtml = `<div class="grid-2">

@@ -549,7 +549,90 @@ def test_russian_football_bridge_v33() -> None:
     assert proj is not None and proj["available"] is True and len(proj["teams"]) == 6
 
 
+
+
+def test_footbolno_open_data_v34() -> None:
+    from collectors.footbolno import (
+        parse_footbolno_league_json,
+        parse_footbolno_leagues,
+        parse_footbolno_matches_csv,
+        pick_featured_russian_leagues,
+    )
+    from collectors.ru_bridge import (
+        _rpl_zones,
+        _zone_for_pos,
+        compute_multiyear_ru_team_stats,
+        match_russian_team_to_bzz,
+    )
+
+    # 1) Leagues directory & featured Russian leagues picker
+    lgs = parse_footbolno_leagues({
+        "leagues": [
+            {"id": 235, "name": "Российская Премьер-Лига", "country": "Россия", "matches_count": 2500},
+            {"id": 236, "name": "Первая лига (ФНЛ)", "country": "Россия", "matches_count": 3100},
+            {"id": 300, "name": "Кубок России", "country": "Россия", "matches_count": 900},
+            {"id": 501, "name": "Медиалига", "country": "Россия", "matches_count": 240},
+            {"id": 39, "name": "Английская Премьер-Лига", "country": "Англия", "matches_count": 4000},
+        ]
+    })
+    ru_lgs = [x for x in lgs if x["is_russian"]]
+    assert len(ru_lgs) == 4
+    feat = pick_featured_russian_leagues(ru_lgs)
+    assert feat[0]["id"] == 235 and any(x["id"] == 236 for x in feat)
+
+    # 2) CSV matches parser (all documented columns + Moscow time + penalties + attendance)
+    sample_csv = (
+        "match_id,league_id,league,season,date_utc,date_msk,time_confirmed,round,home_id,away_id,home,away,home_goals,away_goals,home_pens,away_pens,status,venue,city,venue_ru,city_ru,attendance\n"
+        "m1,235,РПЛ,2026/27,2026-08-10T16:30:00Z,2026-08-10 19:30,1,4,t1,t2,Зенит,Спартак,2,1,,,finished,Gazprom Arena,SPB,Газпром Арена,Санкт-Петербург,48500\n"
+        "m2,235,РПЛ,2026/27,2026-08-17T14:00:00Z,2026-08-17 17:00,1,5,t2,t3,Спартак,ЦСКА,1,1,4,3,finished,Lukoil Arena,MSK,Лукойл Арена,Москва,39200\n"
+        "m3,235,РПЛ,2026/27,2027-03-01T14:00:00Z,2027-03-01 17:00,1,19,t1,t3,Зенит,ЦСКА,,,,,scheduled,Gazprom Arena,SPB,Газпром Арена,Санкт-Петербург,\n"
+    )
+    matches = parse_footbolno_matches_csv(sample_csv, league_id_default=235)
+    assert len(matches) == 3
+    assert matches[0]["status"] == "FINISHED" and matches[0]["attendance"] == 48500 and matches[0]["venue"] == "Газпром Арена"
+    assert matches[1]["home_pens"] == 4 and matches[1]["away_pens"] == 3
+    assert matches[2]["status"] == "SCHEDULED"
+
+    # 3) Multi-year Russian team stats aggregation (Cyrillic -> normalized Latin key)
+    my_stats = compute_multiyear_ru_team_stats(matches)
+    assert "zenit" in my_stats and my_stats["zenit"]["ppg_all"] == 3.0
+    assert "spartak moscow" in my_stats and my_stats["spartak moscow"]["matches_all"] == 2
+
+    # 4) League JSON (Standings + Top Scorers) + Cyrillic team matching to Bzzoiro crests
+    bzz_ru = [
+        {"id": 1331, "name": "Zenit St. Petersburg"},
+        {"id": 1329, "name": "CSKA Moscow"},
+    ]
+    assert match_russian_team_to_bzz("Зенит", bzz_ru) == 1331
+    assert match_russian_team_to_bzz("ЦСКА", bzz_ru) == 1329
+
+    lg_parsed = parse_footbolno_league_json(
+        payload={
+            "name": "РПЛ",
+            "season": "2026/27",
+            "updated": "2026-12-18T12:00:00Z",
+            "standings": [
+                {"position": 1, "team": "Зенит", "played": 17, "won": 12, "drawn": 3, "lost": 2, "goals_for": 36, "goals_against": 12, "points": 39, "form": "ВВНВВ"},
+            ],
+            "scorers": [
+                {"rank": 1, "player": "Максим Глушенков", "team": "Зенит", "goals": 13, "penalties": 2, "matches": 15},
+            ],
+        },
+        league_id=235,
+        bzz_ru_teams=bzz_ru,
+        match_team_fn=match_russian_team_to_bzz,
+        img_url_fn=lambda t, tid: f"https://img/{t}/{tid}/" if tid else None,
+        zones_fn=_rpl_zones,
+        zone_for_pos_fn=_zone_for_pos,
+    )
+    assert lg_parsed["standings"] is not None
+    assert lg_parsed["standings"]["tables"][0]["rows"][0]["team_id"] == 1331
+    assert lg_parsed["standings"]["tables"][0]["rows"][0]["form"] == ["W", "W", "D", "W", "W"]
+    assert len(lg_parsed["top_scorers"]) == 1 and lg_parsed["top_scorers"][0]["value"] == "13 (2 пен.)"
+
+
 if __name__ == "__main__":
+    test_footbolno_open_data_v34()
     test_russian_football_bridge_v33()
     test_stage3_multiyear_fixtures_and_player_log()
     test_bzzoiro_stage2_match_center_and_standings()

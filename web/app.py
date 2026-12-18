@@ -27,7 +27,15 @@ from collectors.bzzoiro import (
     parse_bzzoiro_event_odds_payload,
 )
 from collectors.sports_news import SportsNewsCollector, find_match_news
+from collectors.footbolno import (
+    FOOTBOLNO_SOURCE_URL,
+    FootbolnoClient,
+    parse_footbolno_league_json,
+    pick_featured_russian_leagues,
+)
 from collectors.ru_bridge import (
+    _rpl_zones,
+    _zone_for_pos,
     build_russian_standings_and_projections,
     has_cyrillic,
     match_russian_team_to_bzz,
@@ -111,7 +119,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="3.3.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.4.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -352,22 +360,47 @@ def create_app() -> FastAPI:
             if lg.get("id") and not lg.get("is_women")
         ]
         all_formatted.sort(key=lambda x: (x["country"], x["name"]))
-        # Добавляем российские турниры (гибрид SStats + Bzzoiro эмблемы/профили, виртуальные отрицательные ID)
+        # Добавляем российские турниры из открытой базы footbolno.ru (203 турнира РФ, CC BY 4.0) с фолбэком на SStats
         async with aiohttp.ClientSession() as http_ru:
-            ru_lgs = await SStatsClient(http_ru).resolve_russian_leagues()
+            fb = FootbolnoClient(http_ru)
+            fb_ru = await fb.get_russian_leagues()
+            if fb_ru:
+                featured_ru = pick_featured_russian_leagues(fb_ru)
+                ru_all_formatted = [
+                    {
+                        "id": -int(rl["id"]),
+                        "name": rl["name"],
+                        "country": rl.get("category") or "Россия",
+                        "matches_count": rl.get("matches_count") or 0,
+                        "is_russian": True,
+                    }
+                    for rl in fb_ru
+                ]
+            else:
+                ss_ru = await SStatsClient(http_ru).resolve_russian_leagues()
+                featured_ru = ss_ru
+                ru_all_formatted = [
+                    {"id": -int(rl["id"]), "name": rl["name"], "country": "Россия", "matches_count": 0, "is_russian": True}
+                    for rl in ss_ru
+                ]
+
         ru_pills = [
             {
                 "id": -int(rl["id"]),
                 "name": f"🇷🇺 {rl['name']}",
-                "country": "Russia",
+                "country": "Россия",
                 "logo": None,
                 "is_russian": True,
             }
-            for rl in ru_lgs
+            for rl in featured_ru
         ]
-        # Ставим РПЛ сразу в начало после АПЛ/Ла Лиги/Серии А или прямо первой кнопкой
         top_leagues_full = ru_pills + top_leagues
-        return {"provider": "bzzoiro", "top_leagues": top_leagues_full, "all_leagues": all_formatted[:300]}
+        return {
+            "provider": "bzzoiro",
+            "top_leagues": top_leagues_full,
+            "russian_leagues": ru_all_formatted[:250],
+            "all_leagues": all_formatted[:300],
+        }
 
     @app.get("/api/leagues/{league_id}/top/{stat}")
     async def api_league_top_stat(
@@ -409,23 +442,44 @@ def create_app() -> FastAPI:
         _: dict = Depends(require_user),
         db: AsyncSession = Depends(get_db),
     ):
-        # Виртуальные отрицательные ID — российские турниры (гибрид SStats.net + Bzzoiro клубы/эмблемы)
+        # Виртуальные отрицательные ID — российские турниры (Footbolno.ru CC BY 4.0 + SStats + Bzzoiro эмблемы/профили)
         if league_id < 0:
-            sstats_lid = abs(int(league_id))
+            ru_lid = abs(int(league_id))
             async with aiohttp.ClientSession() as http:
+                fb = FootbolnoClient(http)
                 ss = SStatsClient(http)
                 bzz = BzzoiroClient(http)
-                ru_lgs, bundle, bzz_ru_teams = await asyncio.gather(
-                    ss.resolve_russian_leagues(),
-                    ss.fetch_russian_league_bundle(sstats_lid, days_back=240, days_ahead=150),
+                fb_json, fb_matches, fb_all_ru, bzz_ru_teams = await asyncio.gather(
+                    fb.get_league_json(ru_lid),
+                    fb.get_league_matches(ru_lid),
+                    fb.get_russian_leagues(),
                     bzz.get_russian_teams() if settings.bzzoiro_api_key.strip() else asyncio.sleep(0, result=[]),
                 )
-            fin_raw, up_raw = bundle
-            fin_parsed = [p for r in fin_raw if (p := parse_sstats_game(r))]
-            up_parsed = [p for r in up_raw if (p := parse_sstats_game(r))]
 
-            standings_norm, proj_norm, season_lbl = build_russian_standings_and_projections(
-                league_id=sstats_lid,
+                fb_parsed = parse_footbolno_league_json(
+                    payload=fb_json,
+                    league_id=ru_lid,
+                    bzz_ru_teams=bzz_ru_teams or [],
+                    match_team_fn=match_russian_team_to_bzz,
+                    img_url_fn=bzzoiro_img_url,
+                    zones_fn=_rpl_zones,
+                    zone_for_pos_fn=_zone_for_pos,
+                )
+
+                # Если footbolno.ru не отдал матчи по этому ID — пробуем SStats.net как резерв
+                fin_parsed = [m for m in fb_matches if m["status"] == "FINISHED"]
+                up_parsed = [m for m in fb_matches if m["status"] in ("SCHEDULED", "LIVE")]
+                source_tag = "footbolno.ru + Bzzoiro"
+
+                if not fin_parsed and not up_parsed and ru_lid in (235, 236, 237):
+                    fin_raw, up_raw = await ss.fetch_russian_league_bundle(ru_lid, days_back=240, days_ahead=150)
+                    fin_parsed = [p for r in fin_raw if (p := parse_sstats_game(r))]
+                    up_parsed = [p for r in up_raw if (p := parse_sstats_game(r))]
+                    source_tag = "SStats + Bzzoiro"
+
+            # Строим таблицу по матчам + 2 000 симуляций сезона
+            calc_standings, proj_norm, season_lbl = build_russian_standings_and_projections(
+                league_id=ru_lid,
                 finished_games=fin_parsed,
                 upcoming_games=up_parsed,
                 bzz_ru_teams=bzz_ru_teams or [],
@@ -433,8 +487,27 @@ def create_app() -> FastAPI:
                 n_sims=2000,
             )
 
-            lg_meta = next((x for x in ru_lgs if int(x["id"]) == sstats_lid), {"name": f"Россия #{sstats_lid}", "country": "Russia"})
-            ext_ids = [p["external_id"] for p in (up_parsed + fin_parsed)]
+            # Предпочитаем официальную таблицу из footbolno.ru/data/league/{id}.json (если есть),
+            # дополняя её формой последних 5 игр из calc_standings
+            standings_norm = fb_parsed["standings"] or calc_standings
+            if fb_parsed["standings"] and calc_standings.get("tables"):
+                form_by_name = {
+                    str(r.get("team_name", "")).strip().lower(): r.get("form") or []
+                    for r in (calc_standings["tables"][0].get("rows") or [])
+                }
+                for tbl in standings_norm.get("tables") or []:
+                    for r in tbl.get("rows") or []:
+                        if not r.get("form"):
+                            r["form"] = form_by_name.get(str(r.get("team_name", "")).strip().lower(), [])
+
+            lg_meta = next((x for x in (fb_all_ru or []) if int(x["id"]) == ru_lid), None)
+            lg_title = fb_parsed["league_name"] or (lg_meta["name"] if lg_meta else f"Турнир РФ #{ru_lid}")
+            season_title = fb_parsed["season"] or f"Сезон {season_lbl}"
+
+            # Сопоставляем с локальными матчами БД (если они есть в Скринере с кэфами)
+            up_sorted = sorted(up_parsed, key=lambda x: x["kickoff_at"])
+            fin_sorted = sorted(fin_parsed, key=lambda x: x["kickoff_at"])
+            ext_ids = [p["external_id"] for p in (up_sorted[:24] + fin_sorted[-24:])]
             local_map: dict[int, int] = {}
             if ext_ids:
                 m_res = await db.execute(select(Match.id, Match.external_id).where(Match.external_id.in_(ext_ids)))
@@ -443,12 +516,24 @@ def create_app() -> FastAPI:
             def _fmt_ru_ev(pe: dict) -> dict:
                 bh = match_russian_team_to_bzz(pe["home_team"], bzz_ru_teams or [])
                 ba = match_russian_team_to_bzz(pe["away_team"], bzz_ru_teams or [])
+                rd = str(pe.get("round") or "").strip()
+                rd_lbl = f"Тур {rd}" if (rd and rd.isdigit()) else rd
+                meta_parts = []
+                if pe.get("venue"):
+                    meta_parts.append(pe["venue"])
+                if pe.get("city") and pe["city"] not in (pe.get("venue") or ""):
+                    meta_parts.append(pe["city"])
+                if pe.get("attendance"):
+                    meta_parts.append(f"👥 {int(pe['attendance']):,}".replace(",", " "))
+                if pe.get("home_pens") is not None and pe.get("away_pens") is not None:
+                    meta_parts.append(f"пен. {pe['home_pens']}:{pe['away_pens']}")
                 return {
                     "bzz_event_id": None,
                     "match_id": local_map.get(pe["external_id"]),
                     "kickoff_msk": to_msk_str(pe["kickoff_at"], "%d.%m.%Y %H:%M"),
                     "status": pe["status"],
-                    "round": "",
+                    "round": rd_lbl,
+                    "extra_meta": " · ".join(meta_parts),
                     "home_team": pe["home_team"],
                     "away_team": pe["away_team"],
                     "home_logo": bzzoiro_img_url("team", bh),
@@ -460,24 +545,27 @@ def create_app() -> FastAPI:
             return {
                 "league": {
                     "id": league_id,
-                    "name": f"🇷🇺 {lg_meta['name']}",
-                    "country": "Russia (SStats + Bzzoiro)",
+                    "name": f"🇷🇺 {lg_title}",
+                    "country": f"Россия ({source_tag})",
                     "logo": None,
                     "is_russian": True,
+                    "total_history_matches": len(fb_matches),
+                    "updated": fb_parsed["updated"],
+                    "source_url": FOOTBOLNO_SOURCE_URL,
                 },
                 "season": {
-                    "id": sstats_lid,
-                    "name": f"Сезон {season_lbl}",
+                    "id": ru_lid,
+                    "name": season_title,
                     "year": 2026,
                     "stages": [],
                 },
                 "standings": standings_norm,
                 "projections": proj_norm,
-                "top_stat": top_stat,
-                "top_players": [],
+                "top_stat": "scorers",
+                "top_players": fb_parsed["top_scorers"],
                 "best_xi": None,
-                "upcoming": [_fmt_ru_ev(p) for p in up_parsed[:24]],
-                "recent_results": [_fmt_ru_ev(p) for p in reversed(fin_parsed[-24:])],
+                "upcoming": [_fmt_ru_ev(p) for p in up_sorted[:24]],
+                "recent_results": [_fmt_ru_ev(p) for p in reversed(fin_sorted[-24:])],
             }
 
         if not settings.bzzoiro_api_key.strip():
@@ -2301,6 +2389,16 @@ def create_app() -> FastAPI:
                     "latency_ms": 0,
                     "details": "Добавьте BZZOIRO_API_KEY в .env для активации портала v3.0",
                 })
+
+        async with aiohttp.ClientSession() as http:
+            fb = FootbolnoClient(http)
+            ok_fb, ms_fb, det_fb = await fb.health_check()
+            checks.append({
+                "service": "Footbolno.ru Open Data (РФ — 203 турнира)",
+                "status": "OK" if ok_fb else "WARN",
+                "latency_ms": ms_fb,
+                "details": det_fb,
+            })
 
         t0 = time.perf_counter()
         async with aiohttp.ClientSession() as http:

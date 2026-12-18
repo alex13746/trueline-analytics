@@ -155,11 +155,15 @@ def _norm_club(name: str) -> str:
     return " ".join(words).strip()
 
 
-def match_russian_team_to_bzz(sstats_name: str, bzz_ru_teams: list[dict]) -> int | None:
-    """Сопоставляет название российского клуба из SStats с его ID в Bzzoiro (для эмблем и профилей)."""
-    if not sstats_name or not bzz_ru_teams:
+def match_russian_team_to_bzz(team_name: str, bzz_ru_teams: list[dict]) -> int | None:
+    """
+    Сопоставляет название российского клуба (латиницей из SStats или кириллицей из footbolno.ru)
+    с его ID в Bzzoiro (для эмблем, составов и профилей).
+    """
+    if not team_name or not bzz_ru_teams:
         return None
-    target_raw = sstats_name.strip().lower()
+    lat_name = translate_russian_query(team_name) if has_cyrillic(team_name) else team_name
+    target_raw = lat_name.strip().lower()
     target_norm = _norm_club(target_raw)
 
     # Кандидаты: сначала взрослые команды (не -2/U20)
@@ -478,3 +482,85 @@ def build_russian_standings_and_projections(
         "teams": proj_teams,
     }
     return standings_norm, projections, season_label
+
+
+def compute_multiyear_ru_team_stats(all_matches: list[dict], window_games: int = 30) -> dict[str, dict]:
+    """
+    Считает многолетнюю статистику российских клубов по архиву матчей footbolno.ru (с 2016 года):
+    PPG (все/дома/гости), средние голы (заб/проп), ОЗ%, ТБ 2.5%, форма (5), серии и общее число игр с 2016.
+    Ключ словаря — нормализованное латинское имя клуба (чтобы матчиться и с SStats, и с кириллицей).
+    """
+    finished = [
+        m for m in all_matches
+        if m.get("status") == "FINISHED" and m.get("home_goals") is not None and m.get("away_goals") is not None
+    ]
+    finished.sort(key=lambda x: str(x.get("kickoff_at", "")))
+
+    recs_all: dict[str, list[dict]] = defaultdict(list)
+    recs_h: dict[str, list[dict]] = defaultdict(list)
+    recs_a: dict[str, list[dict]] = defaultdict(list)
+
+    def _key_for(name: str) -> str:
+        lat = translate_russian_query(name) if has_cyrillic(name) else name
+        return _norm_club(lat)
+
+    for m in finished:
+        hk = _key_for(str(m["home_team"]))
+        ak = _key_for(str(m["away_team"]))
+        if not hk or not ak:
+            continue
+        hg = int(m["home_goals"])
+        ag = int(m["away_goals"])
+        hr = {
+            "gf": hg, "ga": ag,
+            "pts": 3 if hg > ag else (1 if hg == ag else 0),
+            "res": "W" if hg > ag else ("D" if hg == ag else "L"),
+            "btts": hg >= 1 and ag >= 1,
+            "over25": (hg + ag) >= 3,
+        }
+        ar = {
+            "gf": ag, "ga": hg,
+            "pts": 3 if ag > hg else (1 if ag == hg else 0),
+            "res": "W" if ag > hg else ("D" if ag == hg else "L"),
+            "btts": hg >= 1 and ag >= 1,
+            "over25": (hg + ag) >= 3,
+        }
+        recs_all[hk].append(hr)
+        recs_h[hk].append(hr)
+        recs_all[ak].append(ar)
+        recs_a[ak].append(ar)
+
+    def _agg(arr: list[dict]):
+        sub = arr[-window_games:]
+        n = len(sub)
+        if n == 0:
+            return None, None, None, None, None
+        return (
+            round(sum(r["pts"] for r in sub) / n, 2),
+            round(sum(r["gf"] for r in sub) / n, 2),
+            round(sum(r["ga"] for r in sub) / n, 2),
+            round((sum(1 for r in sub if r["btts"]) / n) * 100.0, 1),
+            round((sum(1 for r in sub if r["over25"]) / n) * 100.0, 1),
+        )
+
+    out: dict[str, dict] = {}
+    for k, all_list in recs_all.items():
+        ppg_all, gf_all, ga_all, btts_all, o25_all = _agg(all_list)
+        ppg_h, gf_h, ga_h, btts_h, o25_h = _agg(recs_h[k])
+        ppg_a, gf_a, ga_a, btts_a, o25_a = _agg(recs_a[k])
+        out[k] = {
+            "matches_total_since_2016": len(all_list),
+            "matches_all": len(all_list),
+            "matches_home": len(recs_h[k]),
+            "matches_away": len(recs_a[k]),
+            "ppg_all": ppg_all, "ppg_home": ppg_h, "ppg_away": ppg_a,
+            "gf_all": gf_all, "ga_all": ga_all,
+            "gf_home": gf_h, "ga_home": ga_h,
+            "gf_away": gf_a, "ga_away": ga_a,
+            "btts_all": btts_all, "btts_home": btts_h, "btts_away": btts_a,
+            "over25_all": o25_all, "over25_home": o25_h, "over25_away": o25_a,
+            "form5": [r["res"] for r in all_list[-5:]],
+            "form_home5": [r["res"] for r in recs_h[k][-5:]],
+            "form_away5": [r["res"] for r in recs_a[k][-5:]],
+        }
+    return out
