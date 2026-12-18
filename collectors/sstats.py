@@ -277,6 +277,93 @@ class SStatsClient:
             limit=limit,
         )
 
+
+    async def fetch_upcoming_games_for_leagues(
+        self,
+        league_ids: list[int],
+        days_ahead: int = 7,
+        limit: int = 300,
+    ) -> list[dict]:
+        """Загружает предстоящие матчи именно целевых лиг (чтобы их не вытесняли мелкие лиги мира)."""
+        if not league_ids:
+            return []
+        now = datetime.now(timezone.utc)
+        from_dt = (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
+        to_dt = (now + timedelta(days=days_ahead)).strftime("%Y-%m-%d %H:%M:%S")
+        ids_str = ", ".join(str(int(x)) for x in league_ids)
+        return await self.query_games(
+            condition=f"LeagueId IN ({ids_str}) AND Date >= '{from_dt}' AND Date <= '{to_dt}'",
+            order="Date ASC",
+            limit=limit,
+        )
+
+    async def fetch_finished_games_for_leagues(
+        self,
+        league_ids: list[int],
+        days_back: int = 180,
+        max_records: int = 3000,
+    ) -> list[dict]:
+        """
+        Загружает завершённые матчи целевых лиг за последние days_back дней (текущий сезон)
+        с пагинацией. В отличие от глобального лимита 1000 по всему миру, даёт полную историю команд.
+        """
+        if not league_ids:
+            return []
+        now = datetime.now(timezone.utc)
+        from_dt = (now - timedelta(days=days_back)).strftime("%Y-%m-%d %H:%M:%S")
+        to_dt = now.strftime("%Y-%m-%d %H:%M:%S")
+        ids_str = ", ".join(str(int(x)) for x in league_ids)
+        cond = f"LeagueId IN ({ids_str}) AND Date >= '{from_dt}' AND Date <= '{to_dt}' AND ScoreHomeFT >= 0"
+
+        all_rows: list[dict] = []
+        offset = 0
+        page_size = min(1000, max_records)
+        while len(all_rows) < max_records:
+            chunk = await self.query_games(
+                condition=cond,
+                order="Date DESC",
+                limit=page_size,
+                offset=offset,
+            )
+            if not chunk:
+                break
+            all_rows.extend(chunk)
+            if len(chunk) < page_size:
+                break
+            offset += len(chunk)
+        return all_rows[:max_records]
+
+    async def fetch_finished_games_for_teams(
+        self,
+        team_ids: list[int],
+        days_back: int = 240,
+        batch_size: int = 50,
+        max_batches: int = 2,
+    ) -> list[dict]:
+        """
+        Догружает завершённые матчи конкретных команд (для клубов вне списка Топ-лиг
+        или новичков/участников еврокубков). Два отдельных запроса (Home / Away) без OR.
+        """
+        clean_ids = sorted({int(x) for x in team_ids if x and int(x) > 0})
+        if not clean_ids:
+            return []
+        now = datetime.now(timezone.utc)
+        from_dt = (now - timedelta(days=days_back)).strftime("%Y-%m-%d %H:%M:%S")
+        to_dt = now.strftime("%Y-%m-%d %H:%M:%S")
+
+        collected: list[dict] = []
+        for idx in range(0, min(len(clean_ids), batch_size * max_batches), batch_size):
+            chunk = clean_ids[idx : idx + batch_size]
+            ids_str = ", ".join(str(x) for x in chunk)
+            for field in ("HomeTeamId", "AwayTeamId"):
+                rows = await self.query_games(
+                    condition=f"{field} IN ({ids_str}) AND Date >= '{from_dt}' AND Date <= '{to_dt}' AND ScoreHomeFT >= 0",
+                    order="Date DESC",
+                    limit=600,
+                )
+                collected.extend(rows)
+        return collected
+
     async def fetch_historical_season(
         self,
         year: int,

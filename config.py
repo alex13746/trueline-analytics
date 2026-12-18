@@ -22,7 +22,15 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite+aiosqlite:///./data/trueline.db"
 
-    # SStats.net API
+    # Primary Data Provider: auto (Bzzoiro if key set, else SStats) | bzzoiro | sstats
+    data_provider: Literal["auto", "bzzoiro", "sstats"] = "auto"
+
+    # Bzzoiro Sports Data API v2 (Primary Portal Engine)
+    bzzoiro_api_key: str = ""
+    bzzoiro_base_url: str = "https://sports.bzzoiro.com"
+    bzzoiro_rate_limit_per_min: int = 50
+
+    # SStats.net API (Historical Walk-Forward Backtester & Fallback)
     sstats_api_key: str = ""
     sstats_base_url: str = "https://api.sstats.net"
     sstats_rate_limit_per_min: int = 25
@@ -56,6 +64,13 @@ class Settings(BaseSettings):
     tg_notary_chat_id: str = ""
 
     leagues_config_path: str = "leagues.yaml"
+
+    def active_provider(self) -> str:
+        if self.data_provider == "bzzoiro":
+            return "bzzoiro" if self.bzzoiro_api_key.strip() else "sstats"
+        if self.data_provider == "sstats":
+            return "sstats"
+        return "bzzoiro" if self.bzzoiro_api_key.strip() else "sstats"
 
     def load_leagues_config(self) -> dict:
         p = Path(self.leagues_config_path)

@@ -1,4 +1,4 @@
-# Настройки лиг, новостных RSS и чистоты данных TrueLine Analytics v2.4
+# Настройки лиг, новостных RSS и чистоты данных TrueLine Analytics v3.0
 # filter_by_leagues: false — в Скринере показываются все матчи на 48ч.
 # Фильтр для теневых портфелей Shadow A/B/C переключается прямо в Админке (кнопка «Только Топ-лиги для Shadow»).
 filter_by_leagues: false
@@ -89,3 +89,18 @@ sports_rss:
     url: https://www.championat.com/rss/news/football/
   - name: sports_ru_football
     url: https://www.sports.ru/rss/rubric.xml?s=208
+
+# Целевые Топ-лиги для автоматического определения ID в Bzzoiro API v2
+# (используется сопоставление по стране + названию, женские и молодёжные исключаются автоматически)
+bzzoiro_top_targets:
+  - { country: "England", names: ["Premier League"], verified: true }
+  - { country: "Italy", names: ["Serie A"], verified: true }
+  - { country: "Spain", names: ["La Liga", "LaLiga"], verified: true }
+  - { country: "Germany", names: ["Bundesliga"], verified: false }
+  - { country: "France", names: ["Ligue 1"], verified: true }
+  - { country: "Russia", names: ["Premier League", "Russian Premier League"], verified: true }
+  - { country: "Netherlands", names: ["Eredivisie"], verified: true }
+  - { country: "Portugal", names: ["Liga Portugal", "Primeira Liga"], verified: true }
+  - { country: "England", names: ["Championship", "EFL Championship"], verified: true }
+  - { country: "", names: ["UEFA Champions League", "Champions League"], verified: true }
+  - { country: "", names: ["UEFA Europa League", "Europa League"], verified: true }

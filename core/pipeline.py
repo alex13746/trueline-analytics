@@ -3,24 +3,34 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from collectors.bzzoiro import (
+    BzzoiroClient,
+    bzzoiro_img_url,
+    compute_injury_impact,
+    decode_bzzoiro_external_id,
+    extract_team_motivation,
+    parse_bzzoiro_consensus_odds_rows,
+    parse_bzzoiro_event,
+    parse_bzzoiro_event_odds_payload,
+    parse_bzzoiro_form_to_split,
+)
 from collectors.sports_news import find_match_news, sync_sports_news_to_db
 from collectors.sstats import SStatsClient, parse_sstats_game
-from core.auth import get_shadow_top_leagues_only
 from config import settings
 from core.ai_scout import AIScout
-from core.form_engine import build_team_split_stats
+from core.auth import get_shadow_top_leagues_only
+from core.form_engine import build_team_split_maps
 from core.math_engine import (
     compute_match_probabilities,
     estimate_expected_goals,
+    estimate_expected_goals_v3,
+    evaluate_polymarket_alignment,
     find_value_opportunities,
     remove_vig,
 )
 from core.notary import TelegramNotary
 from core.truth_engine import compute_clv_pct, compute_prediction_hash, evaluate_outcome
 from db.models import Match, OddsSnapshot, ShadowPrediction
-
-
-
 
 NOISY_MATCH_TOKENS = ("u18", "u19", "u20", "u21", "u23", "youth", "reserve", "friendly", "women", "(w)")
 
@@ -36,11 +46,49 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def build_extra_ai_context(model_data: dict) -> str:
+    """Формирует компактную сводку контекста v3 (погода, тактика, мотивация, Polymarket, факторы) для AI Scout."""
+    parts: list[str] = []
+    if model_data.get("derby"):
+        parts.append("ДЕРБИ")
+    if model_data.get("neutral_ground"):
+        parts.append("Нейтральное поле")
+    weather = model_data.get("weather") or {}
+    if weather.get("description"):
+        t = f", {weather['temp_c']}°C" if weather.get("temp_c") is not None else ""
+        parts.append(f"Погода: {weather['description']}{t}")
+    for side, lbl in (("home_coach", "Тренер Д"), ("away_coach", "Тренер Г")):
+        c = model_data.get(side) or {}
+        if c.get("name"):
+            prof = c.get("tactical_profile") or ""
+            dline = c.get("defensive_line") or ""
+            parts.append(f"{lbl}: {c['name']} ({prof} {dline})".strip())
+    mot = model_data.get("motivation") or {}
+    for side, lbl in (("home", "Мотивация Д"), ("away", "Мотивация Г")):
+        m = mot.get(side) or {}
+        if m:
+            parts.append(
+                f"{lbl}: титул {m.get('title_pct',0)}%, еврокубки {m.get('qual_pct',0)}%, вылет {m.get('relegation_pct',0)}%"
+            )
+    pm = model_data.get("polymarket") or {}
+    m1 = (pm.get("markets") or {}).get("1x2") or {}
+    if m1:
+        vol = (pm.get("liquidity") or {}).get("volume_24hr") or 0
+        parts.append(
+            f"Polymarket 1X2: {round(float(m1.get('home',0))*100,1)}%/{round(float(m1.get('draw',0))*100,1)}%/{round(float(m1.get('away',0))*100,1)}% (объём 24ч ${vol:.0f})"
+        )
+    factors = model_data.get("factors") or []
+    if factors:
+        parts.append("Поправки модели: " + "; ".join(factors[:4]))
+    return " | ".join(parts)[:650]
+
+
 class AnalyticsPipeline:
-    """Единый фоновый конвейер v2: матчи, сплит-статистика Дома/Гости, прогрузы, Shadow A/B/C и авторасчёт."""
+    """Единый фоновый конвейер v3.0: Bzzoiro API v2 (основной) + SStats.net (резерв/архив)."""
 
     def __init__(self, session: aiohttp.ClientSession):
         self.http = session
+        self.bzz = BzzoiroClient(session)
         self.sstats = SStatsClient(session)
         self.scout = AIScout()
         self.notary = TelegramNotary()
@@ -49,33 +97,605 @@ class AnalyticsPipeline:
         return await sync_sports_news_to_db(self.http, db)
 
     async def sync_upcoming_matches(self, db: AsyncSession) -> dict:
+        if settings.active_provider() == "bzzoiro":
+            res = await self._sync_upcoming_matches_bzzoiro(db)
+            if res.get("raw_received", 0) > 0:
+                return res
+            # Резервный фолбэк на SStats, если Bzzoiro временно недоступен
+            if settings.sstats_api_key:
+                fb = await self._sync_upcoming_matches_sstats(db)
+                fb["fallback_from"] = "bzzoiro"
+                return fb
+            return res
+        return await self._sync_upcoming_matches_sstats(db)
+
+    async def sync_odds_and_generate_predictions(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
+        if settings.active_provider() == "bzzoiro":
+            return await self._sync_odds_and_predictions_bzzoiro(db, max_ext_odds_calls=max_ext_odds_calls)
+        return await self._sync_odds_and_predictions_sstats(db, max_ext_odds_calls=max_ext_odds_calls)
+
+    async def settle_finished_matches(self, db: AsyncSession) -> dict:
+        res_bzz = 0
+        res_sstats = 0
+        if settings.bzzoiro_api_key.strip():
+            r = await self._settle_finished_bzzoiro(db)
+            res_bzz = r.get("settled_predictions", 0)
+        r2 = await self._settle_finished_sstats(db)
+        res_sstats = r2.get("settled_predictions", 0)
+        return {"settled_predictions": res_bzz + res_sstats, "bzzoiro": res_bzz, "sstats": res_sstats}
+
+    # =====================================================================
+    # BZZOIRO API v2 PIPELINE (v3.0 PRIMARY)
+    # =====================================================================
+    async def _sync_upcoming_matches_bzzoiro(self, db: AsyncSession) -> dict:
+        cfg = settings.load_leagues_config()
+        resolved = await self.bzz.resolve_top_leagues(cfg)
+        top_ids = set(resolved.get("top_ids") or [])
+        leagues_by_id = resolved.get("by_id") or {}
+
+        now = datetime.now(timezone.utc)
+        d_from = now.strftime("%Y-%m-%d")
+        d_to_top = (now + timedelta(days=5)).strftime("%Y-%m-%d")
+        d_to_all = (now + timedelta(days=2)).strftime("%Y-%m-%d")
+
+        # 1. Глобальная таблица рейтингов силы (attack, defence, goals_for/against, global Elo, effective_matches)
+        ratings_list = await self.bzz.get_ratings(limit=500)
+        ratings_by_team: dict[int, dict] = {}
+        for r in ratings_list:
+            t_obj = r.get("team") if isinstance(r.get("team"), dict) else {}
+            tid = _safe_int(t_obj.get("id") or r.get("team_id"))
+            if tid:
+                ratings_by_team[tid] = r
+
+        # 2. Предстоящие матчи на 48ч (все лиги) + отдельно по Топ-лигам на 5 дней
+        raw_events = await self.bzz.get_events(date_from=d_from, date_to=d_to_all, status="upcoming", limit=200, max_pages=2)
+        seen_ids = {_safe_int(e.get("id")) for e in raw_events}
+        for lid in list(top_ids)[:11]:
+            lg_events = await self.bzz.get_events(
+                date_from=d_from, date_to=d_to_top, league_id=lid, status="upcoming", limit=40, max_pages=1
+            )
+            for ev in lg_events:
+                eid = _safe_int(ev.get("id"))
+                if eid and eid not in seen_ids:
+                    raw_events.append(ev)
+                    seen_ids.add(eid)
+
+        # 3. Пакетные консенсусные коэффициенты (1X2, OU_2_5, BTTS) с opening_decimal_odds и movement
+        odds_rows: list[dict] = []
+        for mk in ("1x2", "over_under_25", "btts"):
+            rows = await self.bzz.get_odds_feed(market=mk, is_live=False, limit=200, max_pages=2)
+            odds_rows.extend(rows)
+        odds_by_event = parse_bzzoiro_consensus_odds_rows(odds_rows)
+
+        # Сортируем так, чтобы Топ-лиги обогащались первыми (формой, составом/травмами, Polymarket, проекциями)
+        parsed_list = []
+        for raw in raw_events:
+            p = parse_bzzoiro_event(raw, leagues_by_id=leagues_by_id)
+            if not p or p["status"] == "POSTPONED":
+                continue
+            if _is_noisy_match(p["league_name"], p["home_team"], p["away_team"]):
+                continue
+            parsed_list.append(p)
+
+        parsed_list.sort(key=lambda x: (0 if x["league_id"] in top_ids else 1, x["kickoff_at"]))
+
+        synced = 0
+        enriched_deep = 0
+        full_data_cnt = 0
+        low_data_cnt = 0
+        projections_cache: dict[int, dict | None] = {}
+
+        for p in parsed_list[:220]:
+            bzz_id = p["bzz_event_id"]
+            h_tid = p["home_team_id"]
+            a_tid = p["away_team_id"]
+            lid = p["league_id"]
+            is_top = lid in top_ids
+
+            res = await db.execute(select(Match).where(Match.external_id == p["external_id"]))
+            match = res.scalar_one_or_none()
+            if not match:
+                match = Match(
+                    external_id=p["external_id"],
+                    provider="bzzoiro",
+                    league_id=lid,
+                    league_name=p["league_name"],
+                    country=p["country"],
+                    season=p["season"],
+                    home_team_id=h_tid,
+                    home_team=p["home_team"],
+                    away_team_id=a_tid,
+                    away_team=p["away_team"],
+                    kickoff_at=p["kickoff_at"],
+                    status=p["status"],
+                    referee=p["referee"],
+                    home_goals=p["home_goals"],
+                    away_goals=p["away_goals"],
+                )
+                db.add(match)
+                await db.flush()
+            else:
+                match.provider = "bzzoiro"
+                match.league_id = lid
+                match.league_name = p["league_name"]
+                match.country = p["country"]
+                match.status = p["status"]
+                match.kickoff_at = p["kickoff_at"]
+                match.home_goals = p["home_goals"]
+                match.away_goals = p["away_goals"]
+                if p["referee"]:
+                    match.referee = p["referee"]
+
+            existing_model = json.loads(match.model_json or "{}")
+            hr = ratings_by_team.get(h_tid)
+            ar = ratings_by_team.get(a_tid)
+
+            if hr and hr.get("global_rating") is not None:
+                match.home_glicko = _safe_float(hr.get("global_rating"))
+            if ar and ar.get("global_rating") is not None:
+                match.away_glicko = _safe_float(ar.get("global_rating"))
+
+            # Глубокое обогащение для Топ-лиг (лимит 14 матчей за цикл — кэш 30м-2ч делает повторные циклы мгновенными)
+            home_split = (existing_model.get("splits") or {}).get("home") or {}
+            away_split = (existing_model.get("splits") or {}).get("away") or {}
+            home_inj_imp = (existing_model.get("injury_impact") or {}).get("home") or {}
+            away_inj_imp = (existing_model.get("injury_impact") or {}).get("away") or {}
+            polymarket_data = existing_model.get("polymarket")
+            motivation_data = existing_model.get("motivation") or {}
+
+            if is_top and enriched_deep < 14:
+                enriched_deep += 1
+                if h_tid > 0:
+                    hf_raw = await self.bzz.get_team_form(h_tid, last=10, league_id=lid if lid > 0 else None)
+                    if hf_raw:
+                        home_split = parse_bzzoiro_form_to_split(hf_raw, is_home=True)
+                    h_sq = await self.bzz.get_team_squad(h_tid, played_within_days=90)
+                    home_inj_imp = compute_injury_impact(h_sq, team_name=p["home_team"])
+                if a_tid > 0:
+                    af_raw = await self.bzz.get_team_form(a_tid, last=10, league_id=lid if lid > 0 else None)
+                    if af_raw:
+                        away_split = parse_bzzoiro_form_to_split(af_raw, is_home=False)
+                    a_sq = await self.bzz.get_team_squad(a_tid, played_within_days=90)
+                    away_inj_imp = compute_injury_impact(a_sq, team_name=p["away_team"])
+
+                pm_res = await self.bzz.get_event_polymarket(bzz_id)
+                if pm_res:
+                    polymarket_data = pm_res
+
+                if lid > 0:
+                    if lid not in projections_cache:
+                        projections_cache[lid] = await self.bzz.get_league_projections(lid)
+                    proj = projections_cache.get(lid)
+                    if proj:
+                        motivation_data = {
+                            "home": extract_team_motivation(proj, h_tid),
+                            "away": extract_team_motivation(proj, a_tid),
+                        }
+
+                combined_inj = (home_inj_imp.get("injuries") or []) + (away_inj_imp.get("injuries") or [])
+                if combined_inj:
+                    match.injuries_json = json.dumps(combined_inj[:20], ensure_ascii=False)
+
+            # Заполняем поля БД из сплитов и рейтингов
+            if home_split:
+                match.home_ppg_all = home_split.get("ppg_all")
+                match.home_ppg_home = home_split.get("ppg_home")
+            if away_split:
+                match.away_ppg_all = away_split.get("ppg_all")
+                match.away_ppg_away = away_split.get("ppg_away")
+
+            h_eff_cnt = int(round(float((hr or {}).get("effective_matches") or 0)))
+            a_eff_cnt = int(round(float((ar or {}).get("effective_matches") or 0)))
+            match.home_matches_played = max(int(home_split.get("matches_all") or 0), h_eff_cnt)
+            match.away_matches_played = max(int(away_split.get("matches_all") or 0), a_eff_cnt)
+
+            if match.home_matches_played >= 5 and match.away_matches_played >= 5:
+                full_data_cnt += 1
+            else:
+                low_data_cnt += 1
+
+            # Кэфы: объединяем пакетные + уже сохранённые
+            ev_odds_pack = odds_by_event.get(bzz_id) or {}
+            merged_odds = dict(existing_model.get("odds") or {})
+            for mk, sels in (ev_odds_pack.get("odds") or {}).items():
+                merged_odds[mk] = sels
+
+            # Если для Топ-матча пакетные кэфы не пришли, делаем быстрый запрос /events/{id}/odds/
+            if is_top and not merged_odds.get("1X2") and enriched_deep <= 14:
+                single_odds = await self.bzz.get_event_odds(bzz_id)
+                for mk, sels in parse_bzzoiro_event_odds_payload(single_odds).items():
+                    merged_odds[mk] = sels
+
+            weather_code = (p.get("weather") or {}).get("code")
+            lam_h, lam_a, factors = estimate_expected_goals_v3(
+                home_rating=hr,
+                away_rating=ar,
+                home_form=home_split,
+                away_form=away_split,
+                home_injury=home_inj_imp,
+                away_injury=away_inj_imp,
+                weather_code=weather_code,
+                neutral_ground=bool(p.get("neutral_ground")),
+            )
+            match.home_xg_avg = lam_h
+            match.away_xg_avg = lam_a
+
+            rho_val = -0.11 if p.get("derby") else -0.09
+            probs = compute_match_probabilities(lam_h, lam_a, rho=rho_val)
+            if p.get("derby"):
+                factors.append("Дерби (повышенный вес низовых счетов)")
+
+            match.model_json = json.dumps(
+                {
+                    "provider": "bzzoiro",
+                    "bzz_event_id": bzz_id,
+                    "bzz_league_id": lid,
+                    "bzz_home_team_id": h_tid,
+                    "bzz_away_team_id": a_tid,
+                    "logos": {
+                        "home": bzzoiro_img_url("team", h_tid),
+                        "away": bzzoiro_img_url("team", a_tid),
+                        "league": bzzoiro_img_url("league", lid),
+                        "venue": bzzoiro_img_url("venue", (p.get("venue") or {}).get("id"), transparent=False),
+                    },
+                    "lambda_home": probs.lambda_home,
+                    "lambda_away": probs.lambda_away,
+                    "p_home": probs.p_home,
+                    "p_draw": probs.p_draw,
+                    "p_away": probs.p_away,
+                    "p_over_25": probs.p_over_25,
+                    "p_btts_yes": probs.p_btts_yes,
+                    "top_scores": probs.top_scores,
+                    "odds": merged_odds,
+                    "odds_opening": ev_odds_pack.get("opening") or existing_model.get("odds_opening") or {},
+                    "odds_drop_pct": ev_odds_pack.get("drop_pct") or existing_model.get("odds_drop_pct") or {},
+                    "bookmaker_count": ev_odds_pack.get("bookmaker_count") or existing_model.get("bookmaker_count") or 0,
+                    "ratings": {
+                        "home": {
+                            "attack": (hr or {}).get("attack"),
+                            "defence": (hr or {}).get("defence"),
+                            "rating": (hr or {}).get("rating"),
+                            "rank_in_league": (hr or {}).get("rank_in_league"),
+                            "global_rating": (hr or {}).get("global_rating"),
+                            "global_rank": (hr or {}).get("global_rank"),
+                            "effective_matches": (hr or {}).get("effective_matches"),
+                        } if hr else None,
+                        "away": {
+                            "attack": (ar or {}).get("attack"),
+                            "defence": (ar or {}).get("defence"),
+                            "rating": (ar or {}).get("rating"),
+                            "rank_in_league": (ar or {}).get("rank_in_league"),
+                            "global_rating": (ar or {}).get("global_rating"),
+                            "global_rank": (ar or {}).get("global_rank"),
+                            "effective_matches": (ar or {}).get("effective_matches"),
+                        } if ar else None,
+                    },
+                    "splits": {"home": home_split, "away": away_split},
+                    "injury_impact": {
+                        "home": {k: v for k, v in home_inj_imp.items() if k != "injuries"} if home_inj_imp else {},
+                        "away": {k: v for k, v in away_inj_imp.items() if k != "injuries"} if away_inj_imp else {},
+                    },
+                    "polymarket": polymarket_data,
+                    "motivation": motivation_data,
+                    "weather": p.get("weather") or existing_model.get("weather"),
+                    "venue": p.get("venue") or existing_model.get("venue"),
+                    "home_coach": p.get("home_coach") or existing_model.get("home_coach"),
+                    "away_coach": p.get("away_coach") or existing_model.get("away_coach"),
+                    "derby": bool(p.get("derby")),
+                    "neutral_ground": bool(p.get("neutral_ground")),
+                    "travel_distance": p.get("travel_distance"),
+                    "factors": factors,
+                    "bzz_benchmark": existing_model.get("bzz_benchmark"),
+                    "lineups": existing_model.get("lineups"),
+                },
+                ensure_ascii=False,
+            )
+            synced += 1
+
+        await db.commit()
+        return {
+            "provider": "bzzoiro",
+            "top_leagues_resolved": len(top_ids),
+            "ratings_loaded": len(ratings_by_team),
+            "raw_received": len(raw_events),
+            "synced_matches": synced,
+            "deep_enriched_top": enriched_deep,
+            "full_data_both_teams": full_data_cnt,
+            "low_data_matches": low_data_cnt,
+        }
+
+    async def _sync_odds_and_predictions_bzzoiro(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
+        now = datetime.now(timezone.utc)
+        horizon = now + timedelta(hours=48)
+        cfg = settings.load_leagues_config()
+        resolved = await self.bzz.resolve_top_leagues(cfg)
+        verified_bzz_ids = set(resolved.get("verified_ids") or [])
+
+        res = await db.execute(
+            select(Match)
+            .where(
+                Match.provider == "bzzoiro",
+                Match.status == "SCHEDULED",
+                Match.kickoff_at >= now,
+                Match.kickoff_at <= horizon,
+            )
+            .order_by(Match.kickoff_at.asc())
+            .limit(120)
+        )
+        matches = res.scalars().all()
+        if not matches:
+            return {"provider": "bzzoiro", "snapshots_saved": 0, "predictions_created": 0}
+
+        # Обновляем пакетные кэфы с opening/movement
+        odds_rows: list[dict] = []
+        for mk in ("1x2", "over_under_25", "btts"):
+            odds_rows.extend(await self.bzz.get_odds_feed(market=mk, is_live=False, limit=200, max_pages=2))
+        odds_by_event = parse_bzzoiro_consensus_odds_rows(odds_rows)
+
+        snapshots_saved = 0
+        predictions_created = 0
+        ext_calls = 0
+
+        for m in matches:
+            model_data = json.loads(m.model_json or "{}")
+            bzz_id = int(model_data.get("bzz_event_id") or decode_bzzoiro_external_id(m.external_id))
+            odds_map = dict(model_data.get("odds") or {})
+            ev_pack = odds_by_event.get(bzz_id) or {}
+            for mk, sels in (ev_pack.get("odds") or {}).items():
+                odds_map[mk] = sels
+
+            if ext_calls < max_ext_odds_calls and len(odds_map) < 2:
+                single = await self.bzz.get_event_odds(bzz_id)
+                ext_calls += 1
+                for mk, sels in parse_bzzoiro_event_odds_payload(single).items():
+                    odds_map[mk] = sels
+
+            if not odds_map:
+                continue
+
+            is_closing_window = (_as_utc(m.kickoff_at) - now).total_seconds() <= 900
+            for market, sels in odds_map.items():
+                for sel, val in sels.items():
+                    db.add(
+                        OddsSnapshot(
+                            match_id=m.id,
+                            bookmaker="bzzoiro_consensus",
+                            market=market,
+                            selection=sel,
+                            odds=val,
+                            is_closing=is_closing_window,
+                        )
+                    )
+                    snapshots_saved += 1
+            await db.flush()
+
+            lam_h = float(model_data.get("lambda_home") or m.home_xg_avg or 1.45)
+            lam_a = float(model_data.get("lambda_away") or m.away_xg_avg or 1.15)
+            rho_val = -0.11 if model_data.get("derby") else -0.09
+            probs = compute_match_probabilities(lam_h, lam_a, rho=rho_val)
+            opps = find_value_opportunities(probs, odds_map)
+
+            model_data["odds"] = odds_map
+            if ev_pack.get("opening"):
+                model_data["odds_opening"] = ev_pack["opening"]
+            if ev_pack.get("drop_pct"):
+                model_data["odds_drop_pct"] = ev_pack["drop_pct"]
+            m.model_json = json.dumps(model_data, ensure_ascii=False)
+
+            if is_closing_window:
+                await self._update_closing_lines(db, m.id, odds_map)
+                continue
+
+            if not opps:
+                continue
+
+            best = opps[0]
+            drop_map = model_data.get("odds_drop_pct") or {}
+            key_str = f"{best.market}:{best.selection}"
+            if key_str in drop_map:
+                steam_drop = float(drop_map[key_str])
+            else:
+                steam_drop = await self._calc_steam_drop_pct(db, m.id, best.market, best.selection, best.bookie_odds)
+
+            pm_align = evaluate_polymarket_alignment(
+                best.market, best.selection, best.model_prob, best.bookie_novig_prob, model_data.get("polymarket")
+            )
+            pm_note = ""
+            if pm_align:
+                pm_note = (
+                    f" | Polymarket {pm_align['pm_prob_pct']}% ({'✓ согласен' if pm_align['agrees'] else 'нейтр.'})"
+                )
+
+            # 1) SHADOW_A: Математика v3 (0 токенов)
+            created_a = await self._record_shadow_prediction(
+                db=db,
+                match=m,
+                portfolio="SHADOW_A",
+                opp=best,
+                steam_drop=steam_drop,
+                ai_verdict="N/A",
+                reasoning=f"Модель v3 (Bzzoiro ratings/травмы/погода): честный {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%){pm_note}",
+                verified_league_ids_override=verified_bzz_ids,
+            )
+            if created_a:
+                predictions_created += 1
+
+            # 2) SHADOW_B: Математика v3 + Линия / Polymarket
+            if steam_drop >= -2.5:
+                created_b = await self._record_shadow_prediction(
+                    db=db,
+                    match=m,
+                    portfolio="SHADOW_B",
+                    opp=best,
+                    steam_drop=steam_drop,
+                    ai_verdict="N/A",
+                    reasoning=f"Математика v3 + линия ({steam_drop:+.1f}%): EV +{best.ev_pct}%{pm_note}",
+                    verified_league_ids_override=verified_bzz_ids,
+                )
+                if created_b:
+                    predictions_created += 1
+
+            # 3) SHADOW_C: Математика v3 + Линия + AI Scout (составы + мотивация + погода + Polymarket + RSS)
+            if self.scout.enabled and steam_drop >= -2.5:
+                exists_c = await self._prediction_exists(db, m.id, "SHADOW_C", best.market, best.selection)
+                if not exists_c:
+                    injuries = json.loads(m.injuries_json or "[]")
+                    match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=5)
+                    news_lines = [f"[{n['category']}|{n['source']}] {n['title']}" for n in match_news]
+                    extra_ctx = build_extra_ai_context(model_data)
+
+                    ai_res = await self.scout.review_signal(
+                        match_label=f"{m.home_team} — {m.away_team}",
+                        league=m.league_name,
+                        market=best.market,
+                        selection=best.selection,
+                        model_prob=best.model_prob,
+                        odds=best.bookie_odds,
+                        ev_pct=best.ev_pct,
+                        steam_drop_pct=steam_drop,
+                        injuries=injuries,
+                        recent_news=news_lines,
+                        extra_context=extra_ctx,
+                        db=db,
+                        purpose="shadow_c",
+                    )
+                    if ai_res["verdict"] == "BET":
+                        created_c = await self._record_shadow_prediction(
+                            db=db,
+                            match=m,
+                            portfolio="SHADOW_C",
+                            opp=best,
+                            steam_drop=steam_drop,
+                            ai_verdict="BET",
+                            reasoning=f"AI-Scout v3: {ai_res['reasoning']}",
+                            verified_league_ids_override=verified_bzz_ids,
+                        )
+                        if created_c:
+                            predictions_created += 1
+
+        await db.commit()
+        return {"provider": "bzzoiro", "snapshots_saved": snapshots_saved, "predictions_created": predictions_created}
+
+    async def _settle_finished_bzzoiro(self, db: AsyncSession) -> dict:
+        res = await db.execute(
+            select(ShadowPrediction).where(
+                ShadowPrediction.provider == "bzzoiro",
+                ShadowPrediction.status == "PENDING",
+            )
+        )
+        pending = res.scalars().all()
+        if not pending:
+            return {"settled_predictions": 0}
+
+        now = datetime.now(timezone.utc)
+        settled_cnt = 0
+        checked_matches: dict[int, Match] = {}
+
+        for pred in pending:
+            if pred.match_id not in checked_matches:
+                m_res = await db.execute(select(Match).where(Match.id == pred.match_id))
+                m = m_res.scalar_one_or_none()
+                if not m:
+                    continue
+                checked_matches[pred.match_id] = m
+
+                if m.status != "FINISHED" and _as_utc(m.kickoff_at) < now - timedelta(hours=2, minutes=10):
+                    bzz_id = decode_bzzoiro_external_id(m.external_id)
+                    detail = await self.bzz.get_event_detail(bzz_id)
+                    if detail:
+                        parsed = parse_bzzoiro_event(detail)
+                        if parsed and parsed["status"] == "FINISHED" and parsed["home_goals"] is not None:
+                            m.status = "FINISHED"
+                            m.home_goals = parsed["home_goals"]
+                            m.away_goals = parsed["away_goals"]
+
+                            # Автоматически подтягиваем closing_decimal_odds для честного CLV%
+                            cls_rows = await self.bzz.get_odds_feed(event_id=bzz_id, is_live=False, limit=100, max_pages=1)
+                            cls_pack = (parse_bzzoiro_consensus_odds_rows(cls_rows).get(bzz_id) or {}).get("closing") or {}
+                            if cls_pack:
+                                await self._update_closing_lines(db, m.id, cls_pack)
+
+            match = checked_matches.get(pred.match_id)
+            if not match:
+                continue
+            if match.status == "FINISHED" and match.home_goals is not None and match.away_goals is not None:
+                outcome = evaluate_outcome(pred.market, pred.selection, match.home_goals, match.away_goals)
+                if outcome is not None:
+                    pred.outcome = outcome
+                    pred.status = "WON" if outcome == 1 else "LOST"
+                    pred.flat_pnl = round((pred.odds_at_signal - 1.0) if outcome == 1 else -1.0, 4)
+                    settled_cnt += 1
+
+        await db.commit()
+        return {"settled_predictions": settled_cnt}
+
+    # =====================================================================
+    # SSTATS.NET PIPELINE (FALLBACK & LEGACY)
+    # =====================================================================
+    async def _sync_upcoming_matches_sstats(self, db: AsyncSession) -> dict:
         cfg = settings.load_leagues_config()
         filter_by_leagues = bool(cfg.get("filter_by_leagues", False))
         enabled_leagues = [l for l in cfg.get("leagues", []) if l.get("enabled")]
         allowed_names = {str(l.get("name", "")).strip().lower() for l in enabled_leagues}
 
+        top_ids = [int(x) for x in (cfg.get("top_leagues_ids") or [39, 140, 135, 78, 61, 2, 3, 235, 88, 94, 40])]
+        verified_ids = [int(x) for x in (cfg.get("shadow_verified_league_ids") or [])]
+        priority_league_ids = sorted(set(top_ids) | set(verified_ids))
+
         now = datetime.now(timezone.utc)
         from_dt = (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
         to_dt = (now + timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
 
-        # 1. Загружаем недавние завершённые матчи (1 запрос) для расчёта реальных сплитов Дома/Гости, формы и серий
-        recent_finished_raw = await self.sstats.fetch_recent_finished_games(days_back=120, limit=1000)
-        recent_finished = [p for raw in recent_finished_raw if (p := parse_sstats_game(raw))]
-        split_map = build_team_split_stats(recent_finished)
-
-        # 2. Загружаем предстоящие матчи на 48ч
-        source_used = "POST /Games/query"
-        raw_games = await self.sstats.query_games(
+        source_used = "POST /Games/query (Top+Global)"
+        top_upcoming_raw = await self.sstats.fetch_upcoming_games_for_leagues(
+            priority_league_ids, days_ahead=7, limit=300
+        )
+        global_upcoming_raw = await self.sstats.query_games(
             condition=f"Date >= '{from_dt}' AND Date <= '{to_dt}'",
             order="Date ASC",
             limit=250,
         )
+        raw_by_ext: dict[int, dict] = {}
+        for row in (top_upcoming_raw + global_upcoming_raw):
+            p_tmp = parse_sstats_game(row)
+            if p_tmp:
+                raw_by_ext[p_tmp["external_id"]] = row
+        raw_games = list(raw_by_ext.values())
+
         if not raw_games:
             source_used = "GET /Games/list"
             raw_games = await self.sstats.get_games_list(upcoming=True, limit=150)
 
+        history_raw = await self.sstats.fetch_finished_games_for_leagues(
+            priority_league_ids, days_back=180, max_records=3000
+        )
+        recent_finished = [p for raw in history_raw if (p := parse_sstats_game(raw))]
+        split_by_name, split_by_id, league_avgs = build_team_split_maps(recent_finished)
+
+        missing_team_ids: list[int] = []
+        parsed_upcoming = [p for raw in raw_games if (p := parse_sstats_game(raw))]
+        parsed_upcoming.sort(key=lambda p: (0 if int(p.get("league_id") or 0) in priority_league_ids else 1, p["kickoff_at"]))
+        for p in parsed_upcoming:
+            for tid, tname in ((p.get("home_team_id") or 0, p["home_team"]), (p.get("away_team_id") or 0, p["away_team"])):
+                if tid <= 0:
+                    continue
+                st = split_by_id.get(int(tid)) or split_by_name.get(tname.strip().lower())
+                if not st or st.matches_all < 5:
+                    missing_team_ids.append(int(tid))
+
+        extra_team_rows = []
+        if missing_team_ids:
+            extra_team_rows = await self.sstats.fetch_finished_games_for_teams(
+                missing_team_ids, days_back=240, batch_size=50, max_batches=2
+            )
+            if extra_team_rows:
+                recent_finished.extend([p for raw in extra_team_rows if (p := parse_sstats_game(raw))])
+                split_by_name, split_by_id, league_avgs = build_team_split_maps(recent_finished)
+
         synced = 0
         enriched_splits = 0
+        enriched_both = 0
+        low_data_cnt = 0
         skipped_by_league = 0
 
         for raw in raw_games:
@@ -99,7 +719,7 @@ class AnalyticsPipeline:
             res = await db.execute(select(Match).where(Match.external_id == parsed["external_id"]))
             match = res.scalar_one_or_none()
             if not match:
-                match = Match(**parsed)
+                match = Match(**parsed, provider="sstats")
                 db.add(match)
                 await db.flush()
             else:
@@ -119,19 +739,17 @@ class AnalyticsPipeline:
             if xg_a is not None:
                 match.away_xg_avg = xg_a
 
-            # Применяем реальную раздельную статистику Дома / В гостях + серии
-            hs = split_map.get(match.home_team.strip().lower())
-            as_ = split_map.get(match.away_team.strip().lower())
+            hs = split_by_id.get(int(match.home_team_id or 0)) or split_by_name.get(match.home_team.strip().lower())
+            as_ = split_by_id.get(int(match.away_team_id or 0)) or split_by_name.get(match.away_team.strip().lower())
             if hs:
                 match.home_ppg_all = hs.ppg_all
                 match.home_ppg_home = hs.ppg_home
                 match.home_btts_pct = hs.btts_pct_home if hs.btts_pct_home is not None else hs.btts_pct_all
                 match.home_over25_pct = hs.over25_pct_home if hs.over25_pct_home is not None else hs.over25_pct_all
                 match.home_matches_played = hs.matches_all
-                if match.home_xg_avg is None:
+                if xg_h is None:
                     match.home_xg_avg = hs.gf_home if hs.gf_home is not None else hs.gf_all
-                if match.home_xga_avg is None:
-                    match.home_xga_avg = hs.ga_home if hs.ga_home is not None else hs.ga_all
+                match.home_xga_avg = hs.ga_home if hs.ga_home is not None else hs.ga_all
                 enriched_splits += 1
             if as_:
                 match.away_ppg_all = as_.ppg_all
@@ -139,12 +757,15 @@ class AnalyticsPipeline:
                 match.away_btts_pct = as_.btts_pct_away if as_.btts_pct_away is not None else as_.btts_pct_all
                 match.away_over25_pct = as_.over25_pct_away if as_.over25_pct_away is not None else as_.over25_pct_all
                 match.away_matches_played = as_.matches_all
-                if match.away_xg_avg is None:
+                if xg_a is None:
                     match.away_xg_avg = as_.gf_away if as_.gf_away is not None else as_.gf_all
-                if match.away_xga_avg is None:
-                    match.away_xga_avg = as_.ga_away if as_.ga_away is not None else as_.ga_all
+                match.away_xga_avg = as_.ga_away if as_.ga_away is not None else as_.ga_all
 
-            # Дообогащение Glicko-2, если не пришло в /Games/query (лимит 20 за прогон)
+            if (match.home_matches_played or 0) >= 5 and (match.away_matches_played or 0) >= 5:
+                enriched_both += 1
+            else:
+                low_data_cnt += 1
+
             if match.status == "SCHEDULED" and match.home_glicko is None and synced < 5:
                 glicko = await self.sstats.get_game_glicko(match.external_id)
                 if isinstance(glicko, dict):
@@ -160,6 +781,7 @@ class AnalyticsPipeline:
             if inline_odds.get("1X2"):
                 merged_odds["1X2"] = inline_odds["1X2"]
 
+            lg_avg_h, lg_avg_a = league_avgs.get(int(match.league_id or 0), (1.48, 1.18))
             lam_h, lam_a = estimate_expected_goals(
                 home_xg=match.home_xg_avg,
                 home_xga=match.home_xga_avg,
@@ -167,8 +789,10 @@ class AnalyticsPipeline:
                 away_xga=match.away_xga_avg,
                 home_glicko=match.home_glicko,
                 away_glicko=match.away_glicko,
-                home_sample_size=max(3, match.home_matches_played or 6),
-                away_sample_size=max(3, match.away_matches_played or 6),
+                league_avg_home_goals=lg_avg_h,
+                league_avg_away_goals=lg_avg_a,
+                home_sample_size=max(1, match.home_matches_played or 0),
+                away_sample_size=max(1, match.away_matches_played or 0),
             )
             probs = compute_match_probabilities(
                 lam_h,
@@ -212,6 +836,7 @@ class AnalyticsPipeline:
 
             match.model_json = json.dumps(
                 {
+                    "provider": "sstats",
                     "lambda_home": probs.lambda_home,
                     "lambda_away": probs.lambda_away,
                     "p_home": probs.p_home,
@@ -223,6 +848,8 @@ class AnalyticsPipeline:
                     "odds": merged_odds,
                     "glicko_win_prob_home": g_wp_h,
                     "glicko_win_prob_away": g_wp_a,
+                    "league_avg_home_goals": lg_avg_h,
+                    "league_avg_away_goals": lg_avg_a,
                     "splits": split_payload,
                 },
                 ensure_ascii=False,
@@ -231,22 +858,26 @@ class AnalyticsPipeline:
 
         await db.commit()
         return {
+            "provider": "sstats",
             "source": source_used,
             "raw_received": len(raw_games),
             "synced_matches": synced,
             "recent_finished_loaded": len(recent_finished),
-            "teams_with_split_stats": len(split_map),
+            "extra_team_history_loaded": len(extra_team_rows),
             "enriched_matches": enriched_splits,
+            "full_data_both_teams": enriched_both,
+            "low_data_matches": low_data_cnt,
             "skipped_by_league": skipped_by_league,
         }
 
-    async def sync_odds_and_generate_predictions(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
+    async def _sync_odds_and_predictions_sstats(self, db: AsyncSession, max_ext_odds_calls: int = 8) -> dict:
         now = datetime.now(timezone.utc)
         horizon = now + timedelta(hours=48)
 
         res = await db.execute(
             select(Match)
             .where(
+                Match.provider == "sstats",
                 Match.status == "SCHEDULED",
                 Match.kickoff_at >= now,
                 Match.kickoff_at <= horizon,
@@ -263,7 +894,6 @@ class AnalyticsPipeline:
             existing_model = json.loads(m.model_json or "{}")
             odds_map = dict(existing_model.get("odds") or {})
 
-            # Запрашиваем доп. рынки (/Odds/{id}) только ограниченным батчем, чтобы синхронизация шла за 5–15 сек без таймаута
             if ext_calls_done < max_ext_odds_calls and (len(odds_map) < 2 or (_as_utc(m.kickoff_at) - now).total_seconds() <= 900):
                 ext_odds = await self.sstats.get_game_odds(m.external_id)
                 ext_calls_done += 1
@@ -297,8 +927,10 @@ class AnalyticsPipeline:
                 away_xga=m.away_xga_avg,
                 home_glicko=m.home_glicko,
                 away_glicko=m.away_glicko,
-                home_sample_size=max(3, m.home_matches_played or 6),
-                away_sample_size=max(3, m.away_matches_played or 6),
+                league_avg_home_goals=float(existing_model.get("league_avg_home_goals") or 1.48),
+                league_avg_away_goals=float(existing_model.get("league_avg_away_goals") or 1.18),
+                home_sample_size=max(1, m.home_matches_played or 0),
+                away_sample_size=max(1, m.away_matches_played or 0),
             )
             probs = compute_match_probabilities(
                 lam_h,
@@ -330,34 +962,21 @@ class AnalyticsPipeline:
             best = opps[0]
             steam_drop = await self._calc_steam_drop_pct(db, m.id, best.market, best.selection, best.bookie_odds)
 
-            # 1) SHADOW_A: Чистая математика (0 токенов)
             created_a = await self._record_shadow_prediction(
-                db=db,
-                match=m,
-                portfolio="SHADOW_A",
-                opp=best,
-                steam_drop=steam_drop,
-                ai_verdict="N/A",
+                db=db, match=m, portfolio="SHADOW_A", opp=best, steam_drop=steam_drop, ai_verdict="N/A",
                 reasoning=f"Пуассон/xG/Glicko-2: честный кэф {best.fair_odds} vs БК {best.bookie_odds} (EV +{best.ev_pct}%)",
             )
             if created_a:
                 predictions_created += 1
 
-            # 2) SHADOW_B: Математика + отсутствие отката линии против нас
             if steam_drop >= -2.5:
                 created_b = await self._record_shadow_prediction(
-                    db=db,
-                    match=m,
-                    portfolio="SHADOW_B",
-                    opp=best,
-                    steam_drop=steam_drop,
-                    ai_verdict="N/A",
+                    db=db, match=m, portfolio="SHADOW_B", opp=best, steam_drop=steam_drop, ai_verdict="N/A",
                     reasoning=f"Математика + тренд линии ({steam_drop:+.1f}%): EV +{best.ev_pct}%",
                 )
                 if created_b:
                     predictions_created += 1
 
-            # 3) SHADOW_C: Математика + Линия + ИИ-фильтр травм/контекста (с контролем дневного лимита токенов)
             if self.scout.enabled and steam_drop >= -2.5:
                 exists_c = await self._prediction_exists(db, m.id, "SHADOW_C", best.market, best.selection)
                 if not exists_c:
@@ -382,27 +1001,28 @@ class AnalyticsPipeline:
                     )
                     if ai_res["verdict"] == "BET":
                         created_c = await self._record_shadow_prediction(
-                            db=db,
-                            match=m,
-                            portfolio="SHADOW_C",
-                            opp=best,
-                            steam_drop=steam_drop,
-                            ai_verdict="BET",
-                            reasoning=f"AI-Scout: {ai_res['reasoning']}",
+                            db=db, match=m, portfolio="SHADOW_C", opp=best, steam_drop=steam_drop,
+                            ai_verdict="BET", reasoning=f"AI-Scout: {ai_res['reasoning']}",
                         )
                         if created_c:
                             predictions_created += 1
 
         await db.commit()
-        return {"snapshots_saved": snapshots_saved, "predictions_created": predictions_created}
+        return {"provider": "sstats", "snapshots_saved": snapshots_saved, "predictions_created": predictions_created}
 
-    async def settle_finished_matches(self, db: AsyncSession) -> dict:
-        res = await db.execute(select(ShadowPrediction).where(ShadowPrediction.status == "PENDING"))
+    async def _settle_finished_sstats(self, db: AsyncSession) -> dict:
+        res = await db.execute(
+            select(ShadowPrediction).where(
+                ShadowPrediction.provider == "sstats",
+                ShadowPrediction.status == "PENDING",
+            )
+        )
         pending = res.scalars().all()
+        if not pending:
+            return {"settled_predictions": 0}
         settled_cnt = 0
         now = datetime.now(timezone.utc)
 
-        # Пакетно подтягиваем результаты для всех просроченных матчей одним запросом /Games/query
         overdue_matches: dict[int, Match] = {}
         for pred in pending:
             if pred.match_id in overdue_matches:
@@ -457,6 +1077,9 @@ class AnalyticsPipeline:
         await db.commit()
         return {"settled_predictions": settled_cnt}
 
+    # =====================================================================
+    # SHARED HELPERS
+    # =====================================================================
     async def _calc_steam_drop_pct(
         self, db: AsyncSession, match_id: int, market: str, selection: str, current_odds: float
     ) -> float:
@@ -520,6 +1143,7 @@ class AnalyticsPipeline:
         steam_drop: float,
         ai_verdict: str,
         reasoning: str,
+        verified_league_ids_override: set[int] | None = None,
     ) -> bool:
         if await self._prediction_exists(db, match.id, portfolio, opp.market, opp.selection):
             return False
@@ -530,8 +1154,11 @@ class AnalyticsPipeline:
         if _is_noisy_match(match.league_name, match.home_team, match.away_team):
             return False
         if await get_shadow_top_leagues_only(db):
-            cfg = settings.load_leagues_config()
-            verified_ids = {int(x) for x in (cfg.get("shadow_verified_league_ids") or [])}
+            if verified_league_ids_override is not None:
+                verified_ids = verified_league_ids_override
+            else:
+                cfg = settings.load_leagues_config()
+                verified_ids = {int(x) for x in (cfg.get("shadow_verified_league_ids") or [])}
             if verified_ids and int(match.league_id) not in verified_ids:
                 return False
 
@@ -573,6 +1200,7 @@ class AnalyticsPipeline:
             ShadowPrediction(
                 match_id=match.id,
                 external_match_id=match.external_id,
+                provider=match.provider or "sstats",
                 league_name=match.league_name,
                 match_label=match_label,
                 kickoff_at=match.kickoff_at,
@@ -600,5 +1228,12 @@ class AnalyticsPipeline:
 def _safe_float(val) -> float | None:
     try:
         return float(val) if val is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(val) -> int | None:
+    try:
+        return int(val) if val is not None else None
     except (TypeError, ValueError):
         return None

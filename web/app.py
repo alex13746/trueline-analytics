@@ -12,6 +12,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from collectors.bzzoiro import (
+    BzzoiroClient,
+    bzzoiro_img_url,
+    decode_bzzoiro_external_id,
+    encode_bzzoiro_external_id,
+    parse_bzzoiro_event,
+)
 from collectors.sports_news import SportsNewsCollector, find_match_news
 from collectors.sstats import SStatsClient
 from config import settings
@@ -36,10 +43,11 @@ from core.backtester import (
 from core.math_engine import (
     compute_match_probabilities,
     estimate_expected_goals,
+    evaluate_polymarket_alignment,
     find_value_opportunities,
     remove_vig,
 )
-from core.pipeline import AnalyticsPipeline
+from core.pipeline import AnalyticsPipeline, build_extra_ai_context
 from core.truth_engine import build_accuracy_series, canonical_utc_iso, evaluate_portfolio_truth, verify_hash_chain
 from db.models import InviteCode, Match, OddsSnapshot, ShadowPrediction, User
 from db.session import get_db
@@ -89,7 +97,7 @@ class ShadowFilterPayload(BaseModel):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TrueLine Analytics", version="2.6.0")
+    app = FastAPI(title="TrueLine Analytics", version="3.0.0")
 
     # ---------------- Pages & Auth ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -172,9 +180,77 @@ def create_app() -> FastAPI:
             "user": user,
             "access_mode": await get_access_mode(db),
             "shadow_top_leagues_only": await get_shadow_top_leagues_only(db),
+            "active_provider": settings.active_provider(),
             "llm_tokens_today": tokens_used,
             "llm_tokens_limit": settings.llm_max_tokens_day,
         }
+
+
+    # ---------------- Live Match Center (Bzzoiro API v2) ----------------
+    @app.get("/api/live")
+    async def api_live_matches(
+        _: dict = Depends(require_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        if not settings.bzzoiro_api_key.strip():
+            return {"provider": "sstats", "count": 0, "matches": []}
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            resolved = await bzz.resolve_top_leagues(settings.load_leagues_config())
+            leagues_by_id = resolved.get("by_id") or {}
+            top_ids = set(resolved.get("top_ids") or [])
+            raw_live = await bzz.get_live_events()
+
+        live_rows = []
+        ext_ids = []
+        for raw in raw_live:
+            p = parse_bzzoiro_event(raw, leagues_by_id=leagues_by_id)
+            if not p:
+                continue
+            ext_ids.append(p["external_id"])
+            h_sc = p["home_goals"] if p["home_goals"] is not None else 0
+            a_sc = p["away_goals"] if p["away_goals"] is not None else 0
+            et = p.get("extra_time_score")
+            pen = p.get("penalty_shootout")
+            score_extra = ""
+            if isinstance(et, dict) and et.get("home") is not None and et.get("away") is not None:
+                h_tot = h_sc + int(et["home"])
+                a_tot = a_sc + int(et["away"])
+                score_display = f"{h_tot}:{a_tot}"
+                score_extra = "ДВ"
+            else:
+                score_display = f"{h_sc}:{a_sc}"
+            if isinstance(pen, dict) and pen.get("home") is not None and pen.get("away") is not None:
+                score_extra = f"пен. {pen['home']}:{pen['away']}"
+
+            live_rows.append({
+                "bzz_event_id": p["bzz_event_id"],
+                "external_id": p["external_id"],
+                "match_id": None,
+                "is_top": p["league_id"] in top_ids,
+                "league": p["league_name"],
+                "country": p["country"],
+                "league_logo": bzzoiro_img_url("league", p["league_id"]),
+                "home_team": p["home_team"],
+                "away_team": p["away_team"],
+                "home_logo": bzzoiro_img_url("team", p["home_team_id"]),
+                "away_logo": bzzoiro_img_url("team", p["away_team_id"]),
+                "score": score_display,
+                "score_extra": score_extra,
+                "minute": p.get("current_minute"),
+                "period": p.get("period") or "",
+            })
+
+        if ext_ids:
+            m_res = await db.execute(select(Match.id, Match.external_id).where(Match.external_id.in_(ext_ids)))
+            id_map = {ext: mid for mid, ext in m_res.all()}
+            for r in live_rows:
+                r["match_id"] = id_map.get(r["external_id"])
+
+        # Сначала Топ-лиги, затем остальные
+        live_rows.sort(key=lambda x: (0 if x["is_top"] else 1, x["league"]))
+        return {"provider": "bzzoiro", "count": len(live_rows), "matches": live_rows[:40]}
 
     # ---------------- Screener (BIKBOT + FootyStats + 4SCORE) ----------------
     @app.get("/api/screener")
@@ -190,16 +266,40 @@ def create_app() -> FastAPI:
     ):
         now = datetime.now(timezone.utc)
         end_dt = now + timedelta(hours=hours)
-        q = select(Match).where(Match.kickoff_at >= now - timedelta(hours=2), Match.kickoff_at <= end_dt)
+        active_prov = settings.active_provider()
+
+        # Если активен Bzzoiro и в БД уже есть матчи Bzzoiro — показываем именно их (без дублей со старыми SStats)
+        prov_to_use = active_prov
+        if active_prov == "bzzoiro":
+            chk = await db.execute(
+                select(Match.id).where(Match.provider == "bzzoiro", Match.kickoff_at >= now - timedelta(hours=2)).limit(1)
+            )
+            if chk.scalar_one_or_none() is None:
+                prov_to_use = "sstats"
+
+        q = select(Match).where(
+            Match.provider == prov_to_use,
+            Match.kickoff_at >= now - timedelta(hours=2),
+            Match.kickoff_at <= end_dt,
+        )
 
         cfg = settings.load_leagues_config()
         lg_grp = (league_group or "top").strip().lower()
-        if lg_grp == "top":
-            top_ids = [int(x) for x in (cfg.get("top_leagues_ids") or [39, 140, 135, 78, 61, 2, 3, 235, 88, 94, 40])]
-            q = q.where(Match.league_id.in_(top_ids))
-        elif lg_grp == "verified":
-            ver_ids = [int(x) for x in (cfg.get("shadow_verified_league_ids") or [39, 135, 140, 61, 2, 3, 88, 94, 40, 235])]
-            q = q.where(Match.league_id.in_(ver_ids))
+        if lg_grp in ("top", "verified"):
+            if prov_to_use == "bzzoiro":
+                async with aiohttp.ClientSession() as http:
+                    bzz = BzzoiroClient(http)
+                    resolved = await bzz.resolve_top_leagues(cfg)
+                ids_filter = resolved.get("verified_ids") if lg_grp == "verified" else resolved.get("top_ids")
+                if ids_filter:
+                    q = q.where(Match.league_id.in_(ids_filter))
+            else:
+                if lg_grp == "top":
+                    top_ids = [int(x) for x in (cfg.get("top_leagues_ids") or [39, 140, 135, 78, 61, 2, 3, 235, 88, 94, 40])]
+                    q = q.where(Match.league_id.in_(top_ids))
+                else:
+                    ver_ids = [int(x) for x in (cfg.get("shadow_verified_league_ids") or [39, 135, 140, 61, 2, 3, 88, 94, 40, 235])]
+                    q = q.where(Match.league_id.in_(ver_ids))
 
         if league.strip():
             q = q.where(Match.league_name.ilike(f"%{league.strip()}%"))
@@ -259,12 +359,22 @@ def create_app() -> FastAPI:
                     continue
             if preset == "streaks" and not streaks:
                 continue
+            if preset == "polymarket" and not model_data.get("polymarket"):
+                continue
+            if preset == "derby" and not model_data.get("derby"):
+                continue
             if min_ev > 0 and best_ev < min_ev:
                 continue
 
             rows.append({
                 "id": m.id,
                 "external_id": m.external_id,
+                "provider": m.provider or "sstats",
+                "home_logo": (model_data.get("logos") or {}).get("home") or (bzzoiro_img_url("team", m.home_team_id) if m.provider == "bzzoiro" else None),
+                "away_logo": (model_data.get("logos") or {}).get("away") or (bzzoiro_img_url("team", m.away_team_id) if m.provider == "bzzoiro" else None),
+                "league_logo": (model_data.get("logos") or {}).get("league") or (bzzoiro_img_url("league", m.league_id) if m.provider == "bzzoiro" else None),
+                "derby": bool(model_data.get("derby")),
+                "has_polymarket": bool(model_data.get("polymarket")),
                 "league": m.league_name,
                 "country": m.country,
                 "kickoff_at": m.kickoff_at.isoformat(),
@@ -337,6 +447,27 @@ def create_app() -> FastAPI:
             "OU_2_5": {"OVER": probs.p_over_25, "UNDER": probs.p_under_25},
             "BTTS": {"YES": probs.p_btts_yes, "NO": probs.p_btts_no},
         }
+        # Предварительно подтягиваем эталонные вероятности Bzzoiro (dc-blend-v1) и Polymarket
+        pm_data = model_data.get("polymarket")
+        bzz_mk = ((model_data.get("bzz_benchmark") or {}).get("markets") or {})
+        bzz_ref_map = {
+            "1X2": {
+                "HOME": (bzz_mk.get("match_result") or {}).get("prob_home"),
+                "DRAW": (bzz_mk.get("match_result") or {}).get("prob_draw"),
+                "AWAY": (bzz_mk.get("match_result") or {}).get("prob_away"),
+            },
+            "OU_2_5": {
+                "OVER": (bzz_mk.get("over_under") or {}).get("prob_over_25"),
+                "UNDER": (round(100.0 - float((bzz_mk.get("over_under") or {}).get("prob_over_25")), 1)
+                          if (bzz_mk.get("over_under") or {}).get("prob_over_25") is not None else None),
+            },
+            "BTTS": {
+                "YES": (bzz_mk.get("btts") or {}).get("prob_yes"),
+                "NO": (round(100.0 - float((bzz_mk.get("btts") or {}).get("prob_yes")), 1)
+                       if (bzz_mk.get("btts") or {}).get("prob_yes") is not None else None),
+            },
+        }
+
         markets_table = []
         for mk, sels in model_probs_map.items():
             mk_odds = odds_map.get(mk) or {}
@@ -345,11 +476,16 @@ def create_app() -> FastAPI:
                 bk_odds = mk_odds.get(sel)
                 fair = round(1.0 / max(mp, 1e-6), 2)
                 ev = round((mp * bk_odds - 1.0) * 100.0, 2) if bk_odds else None
+                pm_al = evaluate_polymarket_alignment(mk, sel, mp, novig.get(sel, mp), pm_data)
+                bzz_p = (bzz_ref_map.get(mk) or {}).get(sel)
                 markets_table.append({
                     "market": mk,
                     "selection": sel,
                     "model_prob_pct": round(mp * 100.0, 1),
                     "bookie_novig_pct": round(novig[sel] * 100.0, 1) if sel in novig else None,
+                    "polymarket_pct": pm_al["pm_prob_pct"] if pm_al else None,
+                    "polymarket_agrees": pm_al["agrees"] if pm_al else False,
+                    "bzz_benchmark_pct": round(float(bzz_p), 1) if bzz_p is not None else None,
                     "fair_odds": fair,
                     "bookie_odds": bk_odds,
                     "margin_pct": margin if bk_odds else None,
@@ -387,9 +523,58 @@ def create_app() -> FastAPI:
                 "points": pts[-30:],
             })
 
-        # Подтягиваем травмы по требованию, если ещё пусто
+        # Подтягиваем травмы + для Bzzoiro дообогащаем составы, Polymarket, эталон dc-blend и детали матча
         injuries = json.loads(m.injuries_json or "[]")
-        if not injuries and m.status == "SCHEDULED":
+        if (m.provider == "bzzoiro") and settings.bzzoiro_api_key.strip():
+            bzz_id = int(model_data.get("bzz_event_id") or decode_bzzoiro_external_id(m.external_id))
+            dirty_model = False
+            async with aiohttp.ClientSession() as http:
+                bzz = BzzoiroClient(http)
+                if not model_data.get("weather") or not model_data.get("home_coach"):
+                    det = await bzz.get_event_detail(bzz_id)
+                    if det:
+                        p_det = parse_bzzoiro_event(det)
+                        if p_det:
+                            for k in ("weather", "venue", "home_coach", "away_coach", "derby", "neutral_ground", "travel_distance"):
+                                if p_det.get(k) is not None:
+                                    model_data[k] = p_det[k]
+                            if p_det.get("referee") and not m.referee:
+                                m.referee = p_det["referee"]
+                            dirty_model = True
+                if model_data.get("polymarket") is None:
+                    pm = await bzz.get_event_polymarket(bzz_id)
+                    if pm:
+                        model_data["polymarket"] = pm
+                        dirty_model = True
+                if model_data.get("bzz_benchmark") is None:
+                    pred_bzz = await bzz.get_event_prediction(bzz_id)
+                    if pred_bzz and isinstance(pred_bzz.get("markets"), dict):
+                        model_data["bzz_benchmark"] = pred_bzz
+                        dirty_model = True
+                if model_data.get("lineups") is None:
+                    lu = await bzz.get_event_lineups(bzz_id)
+                    if lu:
+                        model_data["lineups"] = lu
+                        dirty_model = True
+                        # Извлекаем unavailable_players в травмы, если ещё пусто
+                        unavail = lu.get("unavailable_players")
+                        if not injuries and isinstance(unavail, dict):
+                            tmp_inj = []
+                            for side_key, tname in (("home", m.home_team), ("away", m.away_team)):
+                                for up in (unavail.get(side_key) or [])[:8]:
+                                    if isinstance(up, dict):
+                                        tmp_inj.append({
+                                            "player": up.get("name") or up.get("player_name") or "Игрок",
+                                            "team": tname,
+                                            "reason": up.get("reason") or up.get("type") or "недоступен",
+                                        })
+                            if tmp_inj:
+                                injuries = tmp_inj
+                                m.injuries_json = json.dumps(injuries, ensure_ascii=False)
+            if dirty_model:
+                m.model_json = json.dumps(model_data, ensure_ascii=False)
+                await db.commit()
+        elif not injuries and m.status == "SCHEDULED":
             async with aiohttp.ClientSession() as http:
                 client = SStatsClient(http)
                 fetched_inj = await client.get_game_injuries(m.external_id)
@@ -418,10 +603,59 @@ def create_app() -> FastAPI:
 
         match_news = await find_match_news(db, m.home_team, m.away_team, hours_back=72, limit=6)
 
+        # Обновляем колонки Polymarket и эталона Bzzoiro, если они только что догрузились
+        pm_data_now = model_data.get("polymarket")
+        bzz_mk_now = ((model_data.get("bzz_benchmark") or {}).get("markets") or {})
+        bzz_ref_now = {
+            "1X2": {
+                "HOME": (bzz_mk_now.get("match_result") or {}).get("prob_home"),
+                "DRAW": (bzz_mk_now.get("match_result") or {}).get("prob_draw"),
+                "AWAY": (bzz_mk_now.get("match_result") or {}).get("prob_away"),
+            },
+            "OU_2_5": {
+                "OVER": (bzz_mk_now.get("over_under") or {}).get("prob_over_25"),
+                "UNDER": (round(100.0 - float((bzz_mk_now.get("over_under") or {}).get("prob_over_25")), 1)
+                          if (bzz_mk_now.get("over_under") or {}).get("prob_over_25") is not None else None),
+            },
+            "BTTS": {
+                "YES": (bzz_mk_now.get("btts") or {}).get("prob_yes"),
+                "NO": (round(100.0 - float((bzz_mk_now.get("btts") or {}).get("prob_yes")), 1)
+                       if (bzz_mk_now.get("btts") or {}).get("prob_yes") is not None else None),
+            },
+        }
+        for row in markets_table:
+            if row["polymarket_pct"] is None and pm_data_now:
+                nv_p = (row["bookie_novig_pct"] / 100.0) if row["bookie_novig_pct"] else (row["model_prob_pct"] / 100.0)
+                pm_al = evaluate_polymarket_alignment(row["market"], row["selection"], row["model_prob_pct"] / 100.0, nv_p, pm_data_now)
+                if pm_al:
+                    row["polymarket_pct"] = pm_al["pm_prob_pct"]
+                    row["polymarket_agrees"] = pm_al["agrees"]
+            if row["bzz_benchmark_pct"] is None:
+                bp = (bzz_ref_now.get(row["market"]) or {}).get(row["selection"])
+                if bp is not None:
+                    row["bzz_benchmark_pct"] = round(float(bp), 1)
+
+        logos_obj = model_data.get("logos") or (
+            {
+                "home": bzzoiro_img_url("team", m.home_team_id),
+                "away": bzzoiro_img_url("team", m.away_team_id),
+                "league": bzzoiro_img_url("league", m.league_id),
+            }
+            if m.provider == "bzzoiro"
+            else {}
+        )
+
         return {
             "match": {
                 "id": m.id,
                 "external_id": m.external_id,
+                "provider": m.provider or "sstats",
+                "logos": logos_obj,
+                "home_logo": (model_data.get("logos") or {}).get("home") or (bzzoiro_img_url("team", m.home_team_id) if m.provider == "bzzoiro" else None),
+                "away_logo": (model_data.get("logos") or {}).get("away") or (bzzoiro_img_url("team", m.away_team_id) if m.provider == "bzzoiro" else None),
+                "league_logo": (model_data.get("logos") or {}).get("league") or (bzzoiro_img_url("league", m.league_id) if m.provider == "bzzoiro" else None),
+                "derby": bool(model_data.get("derby")),
+                "has_polymarket": bool(model_data.get("polymarket")),
                 "league": m.league_name,
                 "country": m.country,
                 "kickoff_at": m.kickoff_at.isoformat(),
@@ -447,6 +681,21 @@ def create_app() -> FastAPI:
             "injuries": injuries,
             "news": match_news,
             "predictions": preds,
+            "context": {
+                "weather": model_data.get("weather"),
+                "venue": model_data.get("venue"),
+                "home_coach": model_data.get("home_coach"),
+                "away_coach": model_data.get("away_coach"),
+                "derby": bool(model_data.get("derby")),
+                "neutral_ground": bool(model_data.get("neutral_ground")),
+                "travel_distance": model_data.get("travel_distance"),
+                "factors": model_data.get("factors") or [],
+                "injury_impact": model_data.get("injury_impact") or {},
+                "motivation": model_data.get("motivation") or {},
+                "ratings": model_data.get("ratings") or {},
+                "polymarket_volume": ((model_data.get("polymarket") or {}).get("liquidity") or {}).get("volume_24hr"),
+                "lineups": model_data.get("lineups"),
+            },
         }
 
     @app.post("/api/matches/{match_id}/ai-review")
@@ -488,6 +737,7 @@ def create_app() -> FastAPI:
             steam_drop_pct=0.0,
             injuries=injuries,
             recent_news=news_lines,
+            extra_context=build_extra_ai_context(model_data),
             db=db,
             purpose="manual_review",
             force_allow=True,
@@ -637,6 +887,10 @@ def create_app() -> FastAPI:
                 "home_team": m.home_team,
                 "away_team": m.away_team,
                 "match_label": pred.match_label,
+                "provider": pred.provider or "sstats",
+                "home_logo": (model_data.get("logos") or {}).get("home") or (bzzoiro_img_url("team", m.home_team_id) if m.provider == "bzzoiro" else None),
+                "away_logo": (model_data.get("logos") or {}).get("away") or (bzzoiro_img_url("team", m.away_team_id) if m.provider == "bzzoiro" else None),
+                "league_logo": (model_data.get("logos") or {}).get("league") or (bzzoiro_img_url("league", m.league_id) if m.provider == "bzzoiro" else None),
                 # Прогноз
                 "market": pred.market,
                 "selection": pred.selection,
@@ -876,6 +1130,28 @@ def create_app() -> FastAPI:
             })
         except Exception as e:
             checks.append({"service": "База данных", "status": "FAIL", "latency_ms": 0, "details": str(e)[:120]})
+
+        async with aiohttp.ClientSession() as http:
+            bzz = BzzoiroClient(http)
+            if settings.bzzoiro_api_key.strip():
+                ok_b, ms_b, det_b = await bzz.health_check()
+                top_cnt = 0
+                if ok_b:
+                    res_lg = await bzz.resolve_top_leagues(settings.load_leagues_config())
+                    top_cnt = len(res_lg.get("top_ids") or [])
+                checks.append({
+                    "service": "Bzzoiro Sports API v2 (Основной)",
+                    "status": "OK" if ok_b else "FAIL",
+                    "latency_ms": ms_b,
+                    "details": f"{det_b} | Топ-лиг найдено: {top_cnt} | активен: {settings.active_provider() == 'bzzoiro'}",
+                })
+            else:
+                checks.append({
+                    "service": "Bzzoiro Sports API v2",
+                    "status": "SKIP",
+                    "latency_ms": 0,
+                    "details": "Добавьте BZZOIRO_API_KEY в .env для активации портала v3.0",
+                })
 
         t0 = time.perf_counter()
         async with aiohttp.ClientSession() as http:

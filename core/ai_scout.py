@@ -50,6 +50,7 @@ class AIScout:
         steam_drop_pct: float,
         injuries: list[dict],
         recent_news: list[str],
+        extra_context: str = "",
         db: AsyncSession | None = None,
         purpose: str = "shadow_c",
         force_allow: bool = False,
@@ -84,6 +85,7 @@ class AIScout:
             f"Рынок: {market} -> {selection} | Кэф: {odds} | Вероятность модели: {model_prob*100:.1f}% | EV: +{ev_pct:.1f}%\n"
             f"Движение линии (прогруз): {steam_drop_pct:+.1f}%\n"
             f"Травмы/дисквалификации: {inj_text}\n"
+            f"Доп. контекст (тактика/погода/мотивация/Polymarket): {extra_context or 'нет'}\n"
             f"Новости:\n{news_text}\n"
             "Если есть критическая травма лидера, ротация или конфликт против нашего выбора — верни VETO. Иначе BET.\n"
             'Верни СТРОГО JSON: {"verdict":"BET|VETO","confidence":0.0..1.0,"reasoning":"<=30 слов на русском"}'

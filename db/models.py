@@ -58,6 +58,7 @@ class Match(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     external_id: Mapped[int] = mapped_column(Integer, unique=True, index=True)
+    provider: Mapped[str] = mapped_column(String(24), default="sstats", index=True)
     league_id: Mapped[int] = mapped_column(Integer, index=True)
     league_name: Mapped[str] = mapped_column(String(160))
     country: Mapped[str] = mapped_column(String(100), default="")
@@ -135,6 +136,7 @@ class ShadowPrediction(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     match_id: Mapped[int] = mapped_column(Integer, ForeignKey("matches.id", ondelete="CASCADE"), index=True)
     external_match_id: Mapped[int] = mapped_column(Integer, index=True)
+    provider: Mapped[str] = mapped_column(String(24), default="sstats", index=True)
     league_name: Mapped[str] = mapped_column(String(160), index=True)
     match_label: Mapped[str] = mapped_column(String(255))
     kickoff_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

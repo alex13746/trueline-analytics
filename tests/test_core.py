@@ -255,7 +255,118 @@ def test_build_accuracy_series() -> None:
     assert res["series"][-1]["cum_winrate_pct"] == 66.7
 
 
+
+
+def test_form_engine_dedupe_and_team_ids() -> None:
+    from core.form_engine import build_team_split_maps
+    games = [
+        {"external_id": 1, "league_id": 39, "kickoff_at": "2026-09-01T18:00:00Z", "home_team_id": 10, "home_team": "Arsenal FC", "away_team_id": 20, "away_team": "Everton", "home_goals": 2, "away_goals": 0},
+        # Дубликат того же матча (external_id=1) с чуть другим написанием имени
+        {"external_id": 1, "league_id": 39, "kickoff_at": "2026-09-01T18:00:00Z", "home_team_id": 10, "home_team": "Arsenal", "away_team_id": 20, "away_team": "Everton", "home_goals": 2, "away_goals": 0},
+        {"external_id": 2, "league_id": 39, "kickoff_at": "2026-09-08T18:00:00Z", "home_team_id": 30, "home_team": "Chelsea", "away_team_id": 10, "away_team": "Arsenal", "home_goals": 1, "away_goals": 3},
+    ]
+    by_name, by_id, lg_avgs = build_team_split_maps(games)
+    assert by_id[10].matches_all == 2  # не должно задвоиться!
+    assert by_id[10].ppg_all == 3.0
+    assert 39 in lg_avgs
+    assert lg_avgs[39][0] > 0 and lg_avgs[39][1] > 0
+
+
+
+
+def test_bzzoiro_v3_pipeline_and_math() -> None:
+    from collectors.bzzoiro import (
+        BZZOIRO_ID_OFFSET,
+        compute_injury_impact,
+        decode_bzzoiro_external_id,
+        encode_bzzoiro_external_id,
+        extract_team_motivation,
+        parse_bzzoiro_consensus_odds_rows,
+        parse_bzzoiro_event,
+        parse_bzzoiro_form_to_split,
+    )
+    from core.math_engine import estimate_expected_goals_v3, evaluate_polymarket_alignment
+
+    # 1) External ID encoding without SStats collisions
+    enc = encode_bzzoiro_external_id(223510)
+    assert enc == BZZOIRO_ID_OFFSET + 223510
+    assert decode_bzzoiro_external_id(enc) == 223510
+
+    # 2) Event parser
+    ev = parse_bzzoiro_event({
+        "id": 223510,
+        "league_id": 1,
+        "league_name": "Premier League",
+        "country": "England",
+        "home_team_id": 18,
+        "home_team": "Arsenal",
+        "away_team_id": 8,
+        "away_team": "West Ham United",
+        "event_date": "2026-12-20T15:00:00+00:00",
+        "status": "upcoming",
+        "derby": True,
+        "neutral_ground": False,
+        "weather": {"code": 3, "description": "rain", "temperature_c": 7},
+        "home_coach": {"id": 10, "name": "M. Arteta", "tactical_profile": "attacking", "defensive_line": "high"},
+    })
+    assert ev is not None and ev["provider"] == "bzzoiro" and ev["derby"] is True and ev["weather"]["code"] == 3
+
+    # 3) Form direction reversal (Bzzoiro most-recent-first -> UI oldest-to-newest)
+    sp = parse_bzzoiro_form_to_split({
+        "overall": {"matches": 10, "goals_for": 22, "goals_against": 9, "points_per_match": 2.2, "form": "WWWDL"},
+        "home": {"matches": 5, "goals_for": 13, "goals_against": 4, "points_per_match": 2.6, "form": "WWWWD"},
+        "vs_stronger": {"matches": 4, "points_per_match": 1.5},
+    }, is_home=True)
+    assert sp["form5"] == ["L", "D", "W", "W", "W"]
+    assert any("побед подряд" in s for s in sp["streaks"])
+
+    # 4) Injury impact
+    inj = compute_injury_impact([
+        {"id": 1, "name": "Star Forward", "position": "F", "availability": "injured", "injury_type": "Knee", "market_value_eur": 80_000_000, "apps_365d": 35},
+        {"id": 2, "name": "Midfielder", "position": "M", "availability": "available", "market_value_eur": 50_000_000, "apps_365d": 30},
+        {"id": 3, "name": "Defender", "position": "D", "availability": "available", "market_value_eur": 40_000_000, "apps_365d": 30},
+    ], team_name="Arsenal")
+    assert 0.88 <= inj["att_mult"] < 1.0 and inj["missing_count"] == 1
+
+    # 5) Math v3 (ratings + rain + injuries)
+    lam_h, lam_a, factors = estimate_expected_goals_v3(
+        home_rating={"attack": 1.25, "defence": 0.65, "goals_for": 1.80, "goals_against": 0.85, "global_rating": 2050, "effective_matches": 40},
+        away_rating={"attack": 0.95, "defence": 1.15, "goals_for": 1.25, "goals_against": 1.55, "global_rating": 1720, "effective_matches": 35},
+        home_form=sp,
+        home_injury=inj,
+        weather_code=3,
+        neutral_ground=False,
+    )
+    assert lam_h > lam_a and len(factors) >= 2
+
+    # 6) Consensus odds + opening/closing CLV parser
+    parsed_odds = parse_bzzoiro_consensus_odds_rows([
+        {"event_id": 223510, "market": "1x2", "outcome": "HOME", "decimal_odds": 1.65, "opening_decimal_odds": 1.80, "closing_decimal_odds": 1.60, "bookmaker_count": 14},
+        {"event_id": 223510, "market": "1x2", "outcome": "DRAW", "decimal_odds": 3.90, "opening_decimal_odds": 3.70, "closing_decimal_odds": 4.00, "bookmaker_count": 14},
+        {"event_id": 223510, "market": "1x2", "outcome": "AWAY", "decimal_odds": 5.20, "opening_decimal_odds": 4.80, "closing_decimal_odds": 5.40, "bookmaker_count": 14},
+    ])
+    assert parsed_odds[223510]["odds"]["1X2"]["HOME"] == 1.65
+    assert parsed_odds[223510]["closing"]["1X2"]["HOME"] == 1.60
+    assert parsed_odds[223510]["drop_pct"]["1X2:HOME"] > 0
+
+    # 7) Polymarket alignment & season motivation
+    pm_al = evaluate_polymarket_alignment("1X2", "HOME", 0.62, 0.56, {
+        "markets": {"1x2": {"home": 0.60, "draw": 0.22, "away": 0.18}},
+        "liquidity": {"volume_24hr": 18000, "open_interest": 40000},
+    })
+    assert pm_al is not None and pm_al["agrees"] is True
+
+    mot = extract_team_motivation({
+        "available": True,
+        "zones": [{"key": "cl", "type": "qualification"}, {"key": "rel", "type": "relegation"}],
+        "teams": [{"team_id": 18, "exp_position": 1.5, "exp_points": 80.3, "p_first": 0.68, "zones": {"cl": 0.97, "rel": 0.0}, "remaining": 20}],
+    }, 18)
+    assert mot is not None and mot["title_pct"] == 68.0 and mot["qual_pct"] == 97.0
+
+
 if __name__ == "__main__":
+    test_bzzoiro_v3_pipeline_and_math()
+    test_form_engine_dedupe_and_team_ids()
     test_build_accuracy_series()
     test_sports_news_classifier_and_matcher()
     test_hash_stability_naive_vs_aware()

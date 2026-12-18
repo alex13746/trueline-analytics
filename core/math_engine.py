@@ -294,3 +294,189 @@ def find_value_opportunities(
 
     opportunities.sort(key=lambda x: x.ev_pct, reverse=True)
     return opportunities
+
+
+def estimate_expected_goals_v3(
+    home_rating: dict | None = None,
+    away_rating: dict | None = None,
+    home_form: dict | None = None,
+    away_form: dict | None = None,
+    home_injury: dict | None = None,
+    away_injury: dict | None = None,
+    weather_code: int | None = None,
+    neutral_ground: bool = False,
+    league_avg_home_goals: float = 1.48,
+    league_avg_away_goals: float = 1.18,
+) -> tuple[float, float, list[str]]:
+    """
+    Усиленный расчёт ожидаемых голов v3.0 на базе Bzzoiro API v2:
+    1) Сила атаки/обороны из /api/v2/ratings/ (goals_for, goals_against, effective_matches, global_rating).
+    2) Преимущество домашнего поля (+12% хозяевам / -11% гостям), которое обнуляется на нейтральном поле.
+    3) Блендинг с раздельной формой дома/в гостях и поправкой vs_stronger / vs_weaker.
+    4) Математический штраф за травмы и дисквалификации основы.
+    5) Поправка на погоду (дождь/снег снижают результативность).
+    """
+    factors: list[str] = []
+    hr = home_rating or {}
+    ar = away_rating or {}
+    hf = home_form or {}
+    af = away_form or {}
+
+    h_eff = float(hr.get("effective_matches") or hf.get("matches_all") or 0.0)
+    a_eff = float(ar.get("effective_matches") or af.get("matches_all") or 0.0)
+
+    # 1. Базовые ожидаемые голы от рейтингов Bzzoiro (на нейтральном поле) или фолбэк к v2
+    if hr.get("goals_for") and ar.get("goals_against") and ar.get("goals_for") and hr.get("goals_against"):
+        # Нейтральные ожидания из attack/defence + goals_for/against
+        h_att = max(0.50, min(1.80, float(hr.get("attack") or 1.0)))
+        h_def = max(0.50, min(1.80, float(hr.get("defence") or 1.0)))
+        a_att = max(0.50, min(1.80, float(ar.get("attack") or 1.0)))
+        a_def = max(0.50, min(1.80, float(ar.get("defence") or 1.0)))
+
+        # Средняя результативность на нейтральном поле
+        neutral_avg = 0.5 * (league_avg_home_goals + league_avg_away_goals)
+        lam_h = 0.5 * (float(hr["goals_for"]) * a_def + neutral_avg * h_att * a_def)
+        lam_a = 0.5 * (float(ar["goals_for"]) * h_def + neutral_avg * a_att * h_def)
+
+        # Байесовское сжатие при малом числе effective_matches
+        w_h = h_eff / (h_eff + 6.0)
+        w_a = a_eff / (a_eff + 6.0)
+        lam_h = w_h * lam_h + (1.0 - w_h) * neutral_avg
+        lam_a = w_a * lam_a + (1.0 - w_a) * neutral_avg
+
+        # Учёт фактора поля (или его снятие на нейтральном стадионе)
+        if neutral_ground:
+            factors.append("Нейтральное поле (бонус хозяев отключён)")
+        else:
+            lam_h *= 1.12
+            lam_a *= 0.89
+
+        # Поправка на глобальный рейтинг Elo (особенно важна для еврокубков/разных лиг)
+        g_h = hr.get("global_rating")
+        g_a = ar.get("global_rating")
+        if g_h is not None and g_a is not None:
+            home_elo_bonus = 0.0 if neutral_ground else 65.0
+            diff = max(-450.0, min(450.0, (float(g_h) + home_elo_bonus) - float(g_a)))
+            lam_h = 0.80 * lam_h + 0.20 * (lam_h * math.exp(0.00055 * (diff - home_elo_bonus)))
+            lam_a = 0.80 * lam_a + 0.20 * (lam_a * math.exp(-0.00055 * (diff - home_elo_bonus)))
+    else:
+        lam_h, lam_a = estimate_expected_goals(
+            home_xg=hf.get("gf_home") or hf.get("gf_all"),
+            home_xga=hf.get("ga_home") or hf.get("ga_all"),
+            away_xg=af.get("gf_away") or af.get("gf_all"),
+            away_xga=af.get("ga_away") or af.get("ga_all"),
+            home_glicko=hr.get("global_rating"),
+            away_glicko=ar.get("global_rating"),
+            league_avg_home_goals=(1.33 if neutral_ground else league_avg_home_goals),
+            league_avg_away_goals=(1.33 if neutral_ground else league_avg_away_goals),
+            home_sample_size=int(h_eff or 4),
+            away_sample_size=int(a_eff or 4),
+        )
+        if neutral_ground:
+            factors.append("Нейтральное поле")
+
+    # 2. Мягкий блендинг со свежей формой Дома/В гостях (если есть >= 3 матча)
+    if (hf.get("matches_home") or 0) >= 3 and hf.get("gf_home") is not None and hf.get("ga_home") is not None:
+        lam_h = 0.82 * lam_h + 0.18 * float(hf["gf_home"])
+        lam_a = 0.86 * lam_a + 0.14 * float(hf["ga_home"])
+    if (af.get("matches_away") or 0) >= 3 and af.get("gf_away") is not None and af.get("ga_away") is not None:
+        lam_a = 0.82 * lam_a + 0.18 * float(af["gf_away"])
+        lam_h = 0.86 * lam_h + 0.14 * float(af["ga_away"])
+
+    # 3. Коррекция vs_stronger / vs_weaker при разнице рейтингов
+    g_h = hr.get("global_rating")
+    g_a = ar.get("global_rating")
+    if g_h is not None and g_a is not None:
+        elo_gap = float(g_h) - float(g_a)
+        if elo_gap <= -70 and (hf.get("vs_stronger_matches") or 0) >= 3 and hf.get("vs_stronger_ppg") is not None:
+            # Хозяева играют против сильного: если обычно плохо берут очки с топами, слегка снижаем ожидания
+            adj = max(-0.06, min(0.06, (float(hf["vs_stronger_ppg"]) - 1.0) * 0.04))
+            lam_h *= (1.0 + adj)
+        elif elo_gap >= 70 and (af.get("vs_stronger_matches") or 0) >= 3 and af.get("vs_stronger_ppg") is not None:
+            adj = max(-0.06, min(0.06, (float(af["vs_stronger_ppg"]) - 1.0) * 0.04))
+            lam_a *= (1.0 + adj)
+
+    # 4. Математический штраф за травмы и дисквалификации
+    h_inj = home_injury or {}
+    a_inj = away_injury or {}
+    h_att_m = float(h_inj.get("att_mult") or 1.0)
+    h_def_m = float(h_inj.get("def_mult") or 1.0)
+    a_att_m = float(a_inj.get("att_mult") or 1.0)
+    a_def_m = float(a_inj.get("def_mult") or 1.0)
+
+    if h_att_m < 0.995 or h_def_m > 1.005:
+        lam_h *= h_att_m
+        lam_a *= h_def_m
+        factors.append(f"Потери хозяев ({h_inj.get('missing_count', 0)} игр., ~{h_inj.get('missing_share_pct', 0)}%): атака {round((h_att_m-1)*100,1)}%")
+    if a_att_m < 0.995 or a_def_m > 1.005:
+        lam_a *= a_att_m
+        lam_h *= a_def_m
+        factors.append(f"Потери гостей ({a_inj.get('missing_count', 0)} игр., ~{a_inj.get('missing_share_pct', 0)}%): атака {round((a_att_m-1)*100,1)}%")
+
+    # 5. Погодный фактор (дождь/снег снижают xG)
+    if weather_code == 3:
+        lam_h *= 0.96
+        lam_a *= 0.96
+        factors.append("Дождь (−4% к ожидаемым голам)")
+    elif weather_code == 4:
+        lam_h *= 0.92
+        lam_a *= 0.92
+        factors.append("Снег (−8% к ожидаемым голам)")
+    elif weather_code == 5:
+        lam_h *= 0.88
+        lam_a *= 0.88
+        factors.append("Экстремальная погода (−12% к голам)")
+
+    return round(max(0.25, min(3.70, lam_h)), 4), round(max(0.20, min(3.30, lam_a)), 4), factors
+
+
+def evaluate_polymarket_alignment(
+    market: str,
+    selection: str,
+    model_prob: float,
+    bookie_novig_prob: float,
+    polymarket_payload: dict | None,
+) -> dict | None:
+    """
+    Сверяет наш сигнал с рынком предсказаний Polymarket (умные деньги).
+    Возвращает {"pm_prob": float, "pm_edge_pct": float, "volume_24hr": float, "agrees": bool}.
+    """
+    if not isinstance(polymarket_payload, dict):
+        return None
+    markets = polymarket_payload.get("markets") if isinstance(polymarket_payload.get("markets"), dict) else {}
+    liq = polymarket_payload.get("liquidity") if isinstance(polymarket_payload.get("liquidity"), dict) else {}
+
+    pm_prob = None
+    if market == "1X2":
+        m1 = markets.get("1x2") or {}
+        pm_prob = m1.get(selection.lower())
+    elif market == "BTTS":
+        mb = markets.get("btts") or {}
+        pm_prob = mb.get(selection.lower())
+    elif market == "OU_2_5":
+        mo = markets.get("over_under") or {}
+        pm_prob = mo.get("over_25" if selection == "OVER" else "under_25")
+
+    if pm_prob is None:
+        return None
+    try:
+        pm_p = float(pm_prob)
+    except (TypeError, ValueError):
+        return None
+    if not (0.01 <= pm_p <= 0.99):
+        return None
+
+    vol_24 = float(liq.get("volume_24hr") or 0.0)
+    oi = float(liq.get("open_interest") or 0.0)
+    pm_edge_pct = round((pm_p - bookie_novig_prob) * 100.0, 2)
+    liquid_enough = (vol_24 >= 2000.0) or (oi >= 5000.0)
+    agrees = bool(liquid_enough and pm_p > bookie_novig_prob + 0.01)
+
+    return {
+        "pm_prob": round(pm_p, 4),
+        "pm_prob_pct": round(pm_p * 100.0, 1),
+        "pm_edge_pct": pm_edge_pct,
+        "volume_24hr": round(vol_24, 1),
+        "open_interest": round(oi, 1),
+        "agrees": agrees,
+    }
